@@ -159,12 +159,10 @@ class MainActivity : Activity() {
         })
         page.addView(topBar)
 
-        mainScroll = ScrollView(this)
+        val scroller = ScrollView(this)
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        mainScroll.addView(content)
-        page.addView(mainScroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        editorPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        page.addView(editorPanel, LinearLayout.LayoutParams(-1, 0, 1f))
+        scroller.addView(content)
+        page.addView(scroller, LinearLayout.LayoutParams(-1, 0, 1f))
         status = TextView(this).apply { text = "Ready • AndroidGitHubTransfer"; textSize = 12f; setTextColor(Color.DKGRAY) }
         page.addView(status)
         setContentView(page)
@@ -194,7 +192,6 @@ class MainActivity : Activity() {
         repoRow.addView(owner); repoRow.addView(repo); repoRow.addView(branch)
         // One horizontally scrollable toolbar keeps all repository actions in a single row.
         val actions = horizontalButtonStrip(content)
-        actions.addView(button("All Repos") { showAllRepositories() })
         actions.addView(button("Import Project") { importProject() })
         actions.addView(button("Export Project") { exportProject() })
         actions.addView(button("Delete Repository") { deleteProject() })
@@ -250,10 +247,10 @@ class MainActivity : Activity() {
         treeActions.addView(button("Open Repository") { currentPath = ""; loadTree() })
 
         val editTitle = TextView(this).apply { text = "Text editor"; textStyleBold(); textSize = 15f }
-        editorPanel.addView(editTitle)
+        content.addView(editTitle)
         pathLabel = TextView(this).apply { text = "No file selected"; textSize = 12f; setTextColor(Color.DKGRAY) }
-        editorPanel.addView(pathLabel)
-        editorTools = row(editorPanel)
+        content.addView(pathLabel)
+        editorTools = row(content)
         val toolsScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = true
             layoutParams = LinearLayout.LayoutParams(0, dp(57), 1f)
@@ -262,14 +259,8 @@ class MainActivity : Activity() {
         toolsScroll.addView(tools)
         editorTools.addView(toolsScroll)
         tools.addView(button("Find") { findText() })
-        tools.addView(button("Replace All") { replaceAll() }.apply {
-            setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(255, 244, 190)))
-            setTextColor(Color.rgb(55, 48, 25))
-        })
-        tools.addView(button("Select All") {
-            editor.requestFocus()
-            editor.post { editor.selectAll(); status("All editor text selected") }
-        })
+        tools.addView(button("Replace All") { replaceAll() })
+        tools.addView(button("Select All") { editor.selectAll() })
         tools.addView(button("Delete Selected") { deleteGeneralSelection() })
         tools.addView(button("Full Screen") { toggleFullscreen(content) })
         val arrows = LinearLayout(this).apply {
@@ -290,17 +281,9 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.WHITE); gravity = Gravity.TOP or Gravity.START
             typeface = Typeface.MONOSPACE; textSize = 14f; minLines = 12
             setPadding(dp(10), dp(10), dp(10), dp(10))
-            isFocusable = true
-            isFocusableInTouchMode = true
-            setTextIsSelectable(false)
+            setTextIsSelectable(true)
         }
-        val editorScroll = ScrollView(this).apply {
-            isFillViewport = true
-            isVerticalScrollBarEnabled = true
-            setBackgroundColor(Color.WHITE)
-        }
-        editorScroll.addView(editor, ViewGroup.LayoutParams(-1, -2))
-        editorPanel.addView(editorScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        content.addView(editor, LinearLayout.LayoutParams(-1, dp(340)))
         editor.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { colorize() }
@@ -606,9 +589,6 @@ class MainActivity : Activity() {
     private var selectedPath = ""
     private val selectedPaths = linkedSetOf<String>()
     private lateinit var editorTools: LinearLayout
-    private lateinit var mainScroll: ScrollView
-    private lateinit var editorPanel: LinearLayout
-    private var cachedRepositories = JSONArray()
     private fun openFile(path: String) = runTask("Opening $path…") {
         val obj = request("GET", "${baseRepo()}/contents/${path.split("/").joinToString("/") { enc(it) }}?ref=${enc(branch.text.toString())}")
         val content = android.util.Base64.decode(obj.getString("content").replace("\n",""), android.util.Base64.DEFAULT)
@@ -866,41 +846,33 @@ class MainActivity : Activity() {
     }
     private fun addRepeatArrow(parent: LinearLayout, label: String, action: () -> Unit) {
         val b = button(label, action).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(27)).apply {
-                setMargins(dp(1), dp(1), dp(1), dp(1))
-            }
-            alpha = 0.72f
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(27)).apply { setMargins(dp(1), dp(1), dp(1), dp(1)) }
+            alpha = 0.62f
             textSize = 16f
-            isLongClickable = false
         }
         val handler = android.os.Handler(mainLooper)
         var repeating = false
         val repeat = object : Runnable {
             override fun run() {
-                if (!repeating || !b.isPressed) return
+                if (!repeating) return
                 action()
-                handler.postDelayed(this, 75)
+                handler.postDelayed(this, 85)
             }
         }
-        b.setOnTouchListener { view, event ->
-            when (event.actionMasked) {
+        b.setOnTouchListener { _, event ->
+            when (event.action) {
                 android.view.MotionEvent.ACTION_DOWN -> {
-                    repeating = true
-                    view.isPressed = true
-                    action()
-                    handler.removeCallbacks(repeat)
-                    handler.postDelayed(repeat, 300)
-                    true
-                }
-                android.view.MotionEvent.ACTION_UP,
-                android.view.MotionEvent.ACTION_CANCEL -> {
                     repeating = false
-                    view.isPressed = false
-                    handler.removeCallbacks(repeat)
-                    true
+                    handler.postDelayed({
+                        if (b.isPressed) { repeating = true; action(); handler.postDelayed(repeat, 85) }
+                    }, 320)
+                    false
                 }
-                android.view.MotionEvent.ACTION_MOVE -> true
-                else -> true
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    val consumed = repeating
+                    repeating = false; handler.removeCallbacks(repeat); consumed
+                }
+                else -> false
             }
         }
         parent.addView(b)
@@ -975,101 +947,6 @@ class MainActivity : Activity() {
             }
         }
     }
-    private fun fetchAllRepositories(): JSONArray {
-        val result = JSONArray()
-        var page = 1
-        while (true) {
-            val conn = URL("https://api.github.com/user/repos?per_page=100&sort=updated&page=$page").openConnection() as HttpURLConnection
-            val response = try {
-                conn.requestMethod = "GET"
-                conn.connectTimeout = 20000
-                conn.readTimeout = 30000
-                conn.setRequestProperty("Accept", "application/vnd.github+json")
-                conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-                conn.setRequestProperty("Authorization", "Bearer $activeToken")
-                conn.setRequestProperty("User-Agent", "AndroidGitHubTransfer")
-                val code = conn.responseCode
-                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
-                if (code !in 200..299) throw Exception("GitHub HTTP $code: $body")
-                JSONArray(body)
-            } finally { conn.disconnect() }
-            for (i in 0 until response.length()) result.put(response.getJSONObject(i))
-            if (response.length() < 100) break
-            page++
-        }
-        return result
-    }
-
-    private fun showAllRepositories() {
-        activeToken = token.text.toString().trim()
-        if (activeToken.isBlank()) { status("Enter your GitHub token and tap Connect / Verify first"); return }
-        runTask("Loading all repositories…") {
-            cachedRepositories = fetchAllRepositories()
-            runOnUiThread {
-                if (cachedRepositories.length() == 0) { status("No repositories found for this account"); return@runOnUiThread }
-                val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                val scroll = ScrollView(this)
-                scroll.addView(list)
-                for (i in 0 until cachedRepositories.length()) {
-                    val item = cachedRepositories.getJSONObject(i)
-                    val fullName = item.optString("full_name")
-                    val language = item.optString("language").ifBlank { "General" }
-                    val privateRepo = item.optBoolean("private")
-                    val description = item.optString("description")
-                    val icon = when {
-                        language.contains("kotlin", true) || language.contains("java", true) -> "🤖"
-                        language.contains("javascript", true) || language.contains("typescript", true) || language.contains("html", true) || language.contains("css", true) -> "🌐"
-                        language.contains("python", true) || language.contains("rust", true) || language.contains("go", true) || language.contains("c++", true) -> "🛠️"
-                        language.contains("markdown", true) -> "📚"
-                        else -> "📦"
-                    }
-                    val card = LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(dp(10), dp(7), dp(10), dp(7))
-                        setBackgroundColor(if (i % 2 == 0) Color.WHITE else Color.rgb(243, 246, 250))
-                    }
-                    val titleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-                    titleRow.addView(TextView(this).apply { text = icon; textSize = 20f; gravity = Gravity.CENTER; layoutParams = LinearLayout.LayoutParams(dp(38), dp(34)) })
-                    titleRow.addView(TextView(this).apply {
-                        text = fullName; textSize = 14f; setTypeface(typeface, Typeface.BOLD); setTextColor(Color.rgb(25, 38, 82))
-                        layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-                    })
-                    titleRow.addView(TextView(this).apply { text = if (privateRepo) "🔒" else "🌍"; textSize = 16f })
-                    card.addView(titleRow)
-                    card.addView(TextView(this).apply {
-                        text = "$language  •  ${if (privateRepo) "Private" else "Public"}" + if (description.isBlank()) "" else "  •  $description"
-                        textSize = 11f; setTextColor(Color.DKGRAY); setPadding(dp(38), 0, 0, 0)
-                    })
-                    card.setOnClickListener { status("Hold the repository name to open it in the manager") }
-                    card.setOnLongClickListener {
-                        val parts = fullName.split("/", limit = 2)
-                        if (parts.size == 2) {
-                            owner.setText(parts[0]); repo.setText(parts[1])
-                            branch.setText(item.optString("default_branch").ifBlank { "main" })
-                            currentPath = ""; selectedManagerFolder = ""; currentFile = null; currentSha = null
-                            pathLabel.text = "No file selected"; editor.text.clear()
-                            loadTree()
-                            status("Opened $fullName in repository manager")
-                        }
-                        true
-                    }
-                    list.addView(card)
-                    list.addView(View(this).apply { setBackgroundColor(Color.LTGRAY); layoutParams = LinearLayout.LayoutParams(-1, dp(1)) })
-                }
-                android.app.AlertDialog.Builder(this)
-                    .setTitle("All repositories (${cachedRepositories.length()}) • tap and hold a name to open")
-                    .setView(scroll)
-                    .setPositiveButton("Close", null)
-                    .setNeutralButton("Refresh", null)
-                    .show().also { dialog ->
-                        dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener { showAllRepositories(); dialog.dismiss() }
-                    }
-                status("Loaded ${cachedRepositories.length()} repositories")
-            }
-        }
-    }
-
     private fun chooseRepositoriesForDeletion() {
         activeToken = token.text.toString().trim()
         if (activeToken.isBlank()) {
@@ -1077,12 +954,31 @@ class MainActivity : Activity() {
             return
         }
         runTask("Loading all repositories for bulk selection…") {
-            val repoData = fetchAllRepositories()
             val allRepos = mutableListOf<Pair<String, Boolean>>()
-            for (i in 0 until repoData.length()) {
-                val item = repoData.getJSONObject(i)
-                val fullName = item.optString("full_name")
-                if (fullName.isNotBlank()) allRepos.add(fullName to item.optBoolean("private"))
+            var page = 1
+            while (true) {
+                val conn = URL("https://api.github.com/user/repos?per_page=100&sort=updated&page=$page").openConnection() as HttpURLConnection
+                val response = try {
+                    conn.requestMethod = "GET"
+                    conn.connectTimeout = 20000
+                    conn.readTimeout = 30000
+                    conn.setRequestProperty("Accept", "application/vnd.github+json")
+                    conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                    conn.setRequestProperty("Authorization", "Bearer $activeToken")
+                    conn.setRequestProperty("User-Agent", "AndroidGitHubTransfer")
+                    val code = conn.responseCode
+                    val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                        ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    if (code !in 200..299) throw Exception("GitHub HTTP $code: $body")
+                    JSONArray(body)
+                } finally { conn.disconnect() }
+                for (i in 0 until response.length()) {
+                    val item = response.getJSONObject(i)
+                    val fullName = item.optString("full_name")
+                    if (fullName.isNotBlank()) allRepos.add(fullName to item.optBoolean("private"))
+                }
+                if (response.length() < 100) break
+                page++
             }
 
             runOnUiThread {
@@ -1198,7 +1094,6 @@ class MainActivity : Activity() {
     }
 
     private fun moveCursor(lines: Int, cols: Int) {
-        editor.requestFocus()
         val value = editor.text.toString()
         val cursor = editor.selectionStart.coerceAtLeast(0).coerceAtMost(value.length)
         if (cols != 0) {
@@ -1218,9 +1113,12 @@ class MainActivity : Activity() {
     }
     private fun toggleFullscreen(content: LinearLayout) {
         fullscreen = !fullscreen
-        mainScroll.visibility = if (fullscreen) View.GONE else View.VISIBLE
-        editorPanel.layoutParams = LinearLayout.LayoutParams(-1, 0, if (fullscreen) 1f else 1f)
-        status(if (fullscreen) "Editor full screen • toolbar remains fixed" else "Full screen closed")
+        for (i in 0 until content.childCount) {
+            val v = content.getChildAt(i)
+            v.visibility = if (!fullscreen || v === editor || v === pathLabel || v === editorTools) View.VISIBLE else View.GONE
+        }
+        editor.layoutParams = LinearLayout.LayoutParams(-1, if (fullscreen) (resources.displayMetrics.heightPixels / resources.displayMetrics.density).toInt().minus(190).coerceAtLeast(300).let { dp(it) } else dp(340))
+        status(if (fullscreen) "Editor full screen • use the top editing row and right arrows" else "Full screen closed")
     }
     private fun colorize() {
         val editable = editor.text ?: return
