@@ -15,9 +15,14 @@ Android application starter for two-way Android ↔ GitHub repository transfer a
 ## Token permissions
 Use a token belonging to an account with access to the target repository. For repository content operations, a fine-grained token generally needs **Contents: Read and write**; classic tokens generally need `repo` for private repositories (public-only use can require less). Account/repository policy may impose additional restrictions. Never share your token in chat or commit it to source control.
 
+## Repository creation and bookmarks
+- **New Repository** creates a GitHub repository with a README and can request an initial branch name. If that differs from the GitHub account's default branch, the app asks GitHub to rename the initialized branch.
+- In **ALL REPOSITORIES**, tap the star beside a repository to bookmark or unbookmark it. Bookmarks are stored separately from the active repository and bookmarked repositories sort to the top.
+- The current revision's New Repository and bookmark code still requires GitHub Actions build and Android device testing.
+
 ## Important implementation limits in this starter
-- Token is currently entered for the active session only; secure encrypted persistence is not yet implemented.
-- Clipboard Paste is still a placeholder. ZIP import/export use Android document pickers. ZIP import uses Git Blobs + Trees + Commit + Ref APIs to publish all imported files in one commit; ZIP export still fetches repository files through the Contents API.
+- The GitHub token is encrypted with AES-GCM using an Android Keystore-managed key before it is saved in app-private preferences. The token remains visible in the input field and process memory while the app is in use; clearing app data or losing the Keystore key may require entering it again.
+- Clipboard Copy/Move/Paste is implemented for selected files and folders within the same repository and branch; see Phase 3 for limitations. ZIP import/export use Android document pickers. ZIP import uses Git Blobs + Trees + Commit + Ref APIs to publish all imported files in one commit; ZIP export still fetches repository files through the Contents API.
 - Folder move/delete transactions are not implemented for folders; individual file move uses create-then-delete.
 - The editor is a lightweight text editor, not a full language-aware IDE. Syntax colors are basic keyword/comment hints.
 - GitHub API file-size, tree-size, and rate limits still apply. Large imports can still take time because each file needs a blob upload request.
@@ -47,3 +52,69 @@ Open in Android Studio and build `:app:assembleDebug`. CI uses JDK 17 and `gradl
 - ZIP import extracts to temporary storage using a streaming buffer, then uploads Git blobs and publishes them through a single Git tree/commit/ref update rather than committing each file separately. This reduces per-file commit overhead but still uploads one blob per file.
 - Folder navigation uses an index of immediate children from the loaded recursive tree to avoid rescanning the full repository tree for each folder tap.
 - Build and device verification remain pending; test with a valid token and non-critical repository before using Replace or Delete operations.
+
+
+## Sending this project to GitHub through AndroidGitHubTransfer
+1. Open AndroidGitHubTransfer on the Android device and connect a GitHub token.
+2. Open the destination repository and select the intended branch.
+3. Choose **Import Project** and select `AndroidGitHubTransfer.zip`.
+4. Review the destination carefully. The ZIP importer publishes the imported project as one Git commit; use a test repository first.
+5. Wait for the import result, then refresh the repository and confirm the root contains `settings.gradle`, `build.gradle`, `app/`, `.github/`, `README.md`, and `REQUIREMENTS.txt`.
+6. GitHub Actions should start after the commit because the workflow listens to pushes on all branches. Check the Actions result and download the debug APK artifact only after a successful build.
+
+The ZIP is a transfer package for the app's existing Import Project workflow. It does not directly connect this ChatGPT session to the user's GitHub account and does not bypass GitHub token permissions.
+
+
+## Phase 2 — Repository sorting and management (2026-12-16)
+- The All Repositories panel now supports local sorting by last push date (`pushed_at`), GitHub topics (work type), primary language (output category), repository name, and GitHub-reported size (KB). A direction button switches ascending/descending order. Bookmarked repositories remain grouped before other repositories, and bookmark-only filtering remains available.
+- Each repository card now has **RENAME** and **BRANCHES** actions. Repository rename uses GitHub's repository update endpoint. Branch management lists branches and supports creating a branch from the current default branch, renaming a non-default branch, and deleting a non-default branch after confirmation.
+- The current metadata mapping is explicit: Work type = GitHub repository topics; Output type = GitHub's detected primary programming language. This is not yet a classifier for APK/ZIP/PDF or other build artifacts. Repositories without topics or a detected language are shown as Unspecified.
+- Branch listing currently requests up to 100 branches. The app does not offer default-branch deletion or renaming through this panel. GitHub permissions, branch protection, and repository policy may reject management operations.
+- Build and real GitHub/device verification are still required.
+
+## Phase 3 — Copy / Move / Paste
+- Select one or more files and/or folders using the repository list checkboxes (or long-press a single item).
+- Tap **Copy** or **Move** to stage the selection in the in-app clipboard.
+- Navigate to the destination folder, then tap **Paste**. Original filenames and nested folder paths are preserved.
+- The clipboard is limited to the same repository and branch. Existing destination files are rejected rather than silently overwritten.
+- Move copies all destination files first and only then starts deleting source files. GitHub API operations are not atomic; partial destination files can remain if an operation fails. Each file is committed separately, so large transfers can be slow.
+- Empty folders are not transferred. Test on a disposable repository before using Move on important content.
+
+
+## Phase 4 — Secure token storage
+GitHub Personal Access Tokens are now encrypted with AES-GCM before being saved in app-private preferences. The AES key is generated and managed by Android Keystore. Existing plaintext token preferences are migrated when possible and then removed. If the Keystore key is unavailable or encryption fails, the app does not save the token in plaintext and asks the user to enter it again. This source change still requires an Android build and device verification.
+
+## Phase 5 — Share repository content
+- Tap **Share** in the repository toolbar. If one or more files/folders are selected, only those tracked files (including descendants of selected folders) are packed; if nothing is selected, the complete loaded repository tree is packed.
+- The app creates a temporary ZIP in its private cache and opens Android's Sharesheet. Choose a compatible messaging, cloud-storage, or browser app (including InWorking if it appears in the Android share targets).
+- The ZIP is shared through AndroidX FileProvider using a temporary content URI and read permission; the app does not expose a raw filesystem path.
+- The share operation downloads current file contents from the selected GitHub branch. It requires a valid token and a refreshed repository tree. Temporary ZIPs are stored in app cache and may be removed by Android when storage is needed.
+
+
+## مرحله ششم — پشتیبانی از قالب‌های آرشیو
+
+در این مرحله، انتخاب‌گر Import Project علاوه بر ZIP، قالب‌های TAR، TAR.GZ/TGZ، TAR.BZ2/TBZ2 و TAR.XZ/TXZ را نیز می‌پذیرد. فایل‌های فشرده تکی GZIP، BZIP2 و XZ نیز به‌عنوان یک فایل منفرد وارد مخزن می‌شوند. استخراج در پوشه موقت انجام می‌شود و مسیرهای مشکوک شامل `..` یا خروج از پوشه مقصد رد می‌شوند. پس از استخراج، فایل‌ها طبق روال قبلی در قالب یک Git commit ثبت می‌شوند.
+
+قالب‌های RAR و 7Z در این نسخه پشتیبانی نمی‌شوند و برنامه آن‌ها را با پیام روشن رد می‌کند؛ بنابراین این فایل‌ها اشتباهاً به‌عنوان فایل عادی وارد مخزن نخواهند شد. خروجی پروژه همچنان ZIP است.
+
+
+## Phase 7 — RAR and 7Z import
+The Import Project picker also accepts `.rar` and `.7z` archives. 7Z files are read with Apache Commons Compress, while RAR files are extracted with Junrar 8.1.2. These formats are extraction-only; the app does not create RAR/7Z archives. Entry paths are checked to prevent absolute-path and `..` traversal before files are written into the temporary import folder. The archive itself is staged temporarily in app-private storage and removed after the extraction attempt.
+
+Password-protected archives are not yet supported by an in-app password prompt, and multi-volume archive sets are not guaranteed. The expanded import support still requires a successful Android build and device tests. Junrar is used only for extraction, not for creating or modifying RAR archives.
+
+
+## General file import and image preview
+
+Use **Import Files** to select one or multiple files of any type from Android's document picker, or **Import Folder** to recursively import a selected folder tree while preserving relative paths. The importer does not restrict extensions or MIME types and uploads the original bytes to the currently open repository folder. Existing paths are not overwritten; a numbered filename is chosen instead. The selected batch is committed in one Git commit.
+
+Common raster image formats are recognized for an in-app preview where the Android device has a compatible decoder. Files that cannot be previewed (including unsupported vector/icon formats) can still be imported as original binary files. Common binary types are detected by extension and content heuristics and are not sent to the text editor.
+
+The current GitHub API upload path is protected by a 15 MB per-file limit to reduce memory use. Larger-file streaming and Git LFS support are not included in this stage.
+
+
+## Report result indicator
+- A circular indicator appears at the right side of the report bar.
+- It blinks green after a recognized successful operation and red after an operation error.
+- The last result remains displayed during intermediate progress updates until the next reported result.
+- Device testing is still required to verify every operation's completion message.

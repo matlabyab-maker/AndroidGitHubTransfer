@@ -9,6 +9,12 @@ IMPLEMENTED
 - Add file and add folder (.gitkeep).
 - Delete repository with explicit confirmation.
 - Import ZIP into the selected branch, export repository contents as ZIP, and replace tracked files from ZIP.
+- General-purpose multi-file import through Android's document picker (all MIME types; no extension allow-list); original bytes are uploaded without text conversion.
+- Recursive folder import through Android Storage Access Framework, preserving relative subfolder paths.
+- General file import places files in the currently open repository folder, avoids overwriting existing paths by adding numbered suffixes, and publishes the selected batch in one Git commit.
+- Common raster-image detection and preview attempt (PNG, JPEG, GIF, WebP, BMP, TIFF, HEIC/HEIF, AVIF and ICO); formats unsupported by the device decoder remain importable as original binary files.
+- Binary-file detection using common binary extensions, NUL bytes and control-byte density prevents many binary formats from being placed in the text editor.
+- AES-GCM encrypted token persistence backed by Android Keystore, including migration attempt from legacy plaintext token storage.
 - Move individual file by create-then-delete.
 - Editor controls: Find, Replace All, Select All, Full Screen, four repeating arrow controls.
 - White editor background with basic multi-colour syntax/comment highlighting.
@@ -17,13 +23,16 @@ IMPLEMENTED
 - Fixed app/build.gradle line-break corruption: sourceSets and kotlinOptions are now separate valid Gradle blocks.
 
 NOT IMPLEMENTED
-- Clipboard-based Paste between selected files/folders.
-- Secure encrypted token persistence.
-- Folder move/delete and batch operations.
+- Cross-repository / cross-branch clipboard transfer.
 - Full language-aware syntax highlighting.
 
+- Blinking green/red success/failure indicator at the report bar (requested; not implemented in this stage).
+
 PARTIAL / NEEDS TESTING
-- Import/replace loops use per-file Contents API operations; large repositories can hit rate limits and should be tested.
+- General file/folder import uses Git Blobs API and a 15 MB per-file safety limit to reduce memory pressure; larger-file streaming and Git LFS are future work.
+- Recursive folder import may take time for large trees; test deep folders, provider-specific document trees and permission persistence.
+- Image preview depends on Android BitmapFactory/device codecs; SVG, ICNS and some newer formats may import correctly but may not preview on every Android version.
+- Test mixed binary/text files, duplicate names, nested destination folders, large batches and existing-path collisions; GitHub API rate limits apply.
 - GitHub API operations depend on token scope, repository access, branch protection and API limits.
 - Nested tree listing uses recursive Git Trees API; very large repositories may exceed response limits.
 - Move file uses two sequential API calls and is not atomic.
@@ -283,3 +292,233 @@ NEEDS TESTING / LIMITATIONS
 - Test ZIP import on a small project and a large project, both Import and Replace modes, including archives with a single wrapper folder, nested directories, duplicate paths, large files, and workflow files. Replace mode uses Git Data API tree deletions and one commit; the token must have required repository contents permissions and workflow permission when workflow files are included.
 - ZIP import is faster in commit structure and memory handling, but blob uploads remain network requests per file; very large archives may still take time or encounter GitHub rate/size limits.
 - The legacy dialog-based bulk-delete function remains in source but the main action now opens the collapsible All Repositories panel; the panel checkboxes are the intended selection path.
+
+
+FEATURE UPDATE — 2026-12-16 — Repository creation and bookmarks
+IMPLEMENTED IN SOURCE (BUILD / DEVICE TEST PENDING)
+- Added a New Repository action to the repository action strip.
+- The creation dialog accepts repository name, optional description, Public/Private visibility, and an initial branch name.
+- Creates a repository through GitHub's authenticated POST /user/repos endpoint with README initialization enabled.
+- If the requested initial branch differs from GitHub's returned default branch, the app requests GitHub's branch-rename endpoint before opening the new repository in the manager.
+- After creation, Owner, Repository, and Branch fields are populated from GitHub's response and the repository tree is loaded.
+- Added persistent repository bookmarks stored separately from the active repository selection.
+- Each All Repositories card has an independent star control. Bookmarks are saved in app-private SharedPreferences and bookmarked repositories are sorted to the top of the list.
+- Bookmarking or unbookmarking does not change the currently active repository.
+- ZIP handoff: the generated AndroidGitHubTransfer.zip can be selected in the app through Import Project. The existing ZIP importer strips one redundant outer project folder when project-root markers are detected, then publishes the project as one Git tree/commit/ref update.
+
+NOT IMPLEMENTED / PARTIAL
+- Repository rename is not implemented yet.
+- A dedicated bookmark-only section and bookmark removal from outside the All Repositories list are not implemented yet; bookmarked items are currently sorted to the top of All Repositories.
+- Manual section visibility toggles and global button-size settings are not implemented.
+- Archive formats other than ZIP (RAR, 7Z, TAR, TAR.GZ, TGZ, GZIP, BZIP2, XZ) are not implemented.
+- Clipboard Paste remains a placeholder.
+- Multi-item Share and the View → Cloudflare → InWorking Browser handoff are not implemented.
+- Folder move is not implemented.
+- The initial-branch rename call depends on GitHub's branch-rename API being available for the newly created repository and the token/account permissions. If this follow-up call fails, repository creation may already have succeeded; check GitHub before retrying to avoid duplicate repositories.
+
+NEEDS BUILD / LIVE TESTING
+- No Gradle executable, Gradle wrapper, or Android SDK is available in this execution environment; assembleDebug could not be run here.
+- Test creating both Public and Private repositories using an appropriately permissioned token.
+- Test initial branch names that differ from the GitHub account's default branch.
+- Test bookmark persistence after closing/reopening the app and confirm active repository selection remains independent.
+- Test Import Project using this ZIP against a non-critical test repository before using Replace This Project.
+- Do not treat source-level implementation as verified until GitHub Actions produces an APK and the Android device tests pass.
+
+FILES CHANGED IN THIS REVISION
+- app/src/MainActivity.kt — New Repository dialog/API flow; persistent bookmark state; bookmark star controls; bookmarked-first ordering.
+- README.md — Updated feature and handoff documentation.
+- REQUIREMENTS.txt — Added implemented / not implemented / partial-needs-testing status and changed-file ledger.
+- No project directories or source files were deleted.
+- No Gradle files, package names, application IDs, or GitHub Actions workflow files were changed.
+
+
+FEATURE UPDATE — 2026-12-16 — PHASE 2: REPOSITORY SORTING AND MANAGEMENT
+IMPLEMENTED IN SOURCE (BUILD / DEVICE TEST PENDING)
+- Added repository sorting in All Repositories: last push date, GitHub topics (work type), primary language (output category), repository full name, and GitHub size in KB.
+- Added ascending/descending control. Bookmarked repositories remain grouped first, and bookmark-only filtering continues to work with sorting.
+- Added per-repository RENAME action using PATCH /repos/{owner}/{repo}. The local bookmark reference is migrated to the returned full_name after a successful rename.
+- Added BRANCHES action: fetch and display up to 100 branches; create a branch from the current default branch SHA; rename a selected non-default branch; delete a selected non-default branch after a separate confirmation.
+- Repository cards display topics, primary language, size, and last-push date where available. Missing topics/language/date are not fabricated.
+
+NOT IMPLEMENTED / PARTIAL
+- “Work type” is currently GitHub repository topics, not an AI classification of the project's purpose.
+- “Output type” is currently GitHub's detected primary language, not a file/build-artifact type detector (APK, ZIP, PDF, etc.).
+- Branch list currently requests at most 100 entries; branch-list pagination is not implemented.
+- Default-branch rename/delete are intentionally unavailable in the branch dialog.
+- No automated cleanup or synchronization of local bookmarks for repositories renamed/deleted outside this app.
+- No build artifact size calculation; the displayed size is GitHub repository size in KB.
+
+NEEDS BUILD / LIVE TESTING
+- Verify Kotlin/Android compilation and assembleDebug through GitHub Actions or Android Studio.
+- Test all five sort criteria in both directions and confirm bookmarks stay grouped first and bookmark-only filter remains correct.
+- Test repository rename with a repository-owner/admin token and confirm bookmark migration and active repository field update.
+- Test branch listing, branch creation from default branch, non-default branch rename, and non-default branch deletion on a disposable test repository.
+- Check behavior for protected branches, repositories with more than 100 branches, empty topics, null language, and API permission errors.
+- GitHub fine-grained token permissions and repository rules may block rename or branch changes; actual response errors must be shown and no success should be assumed.
+
+FILES CHANGED IN PHASE 2
+- app/src/MainActivity.kt — local repository sorting UI and comparators; repository metadata display; repository rename; branch list/create/rename/delete actions; JSON-array GitHub API helper.
+- README.md — documented Phase 2 features and metadata limitations.
+- REQUIREMENTS.txt — Phase 2 implementation, partial items, testing checklist, and changed-file ledger.
+- No Gradle files, package/application IDs, workflow files, or project directories were changed or deleted.
+
+
+## Phase 3 — Multi-item clipboard transfer (2026-12-16)
+IMPLEMENTED IN SOURCE
+- Added Copy, Move, and Paste actions to the repository toolbar.
+- Copy/Move stages one or more selected files and folders in an in-app transfer clipboard.
+- Selecting a folder transfers its tracked descendant files while avoiding duplicate nested selections.
+- Paste writes into the currently open destination folder, preserving source item names and folder-relative paths.
+- Clipboard is bound to the source repository and branch; it refuses to paste after switching repository or branch.
+- Existing destination files are rejected to avoid silent overwrite.
+- Move writes every destination file before deleting source files; each source deletion obtains a fresh SHA.
+- Large files can fall back from Contents API content to the Git Blobs API using the loaded tree SHA.
+- Transfer clipboard is cleared after a successful operation.
+NOT IMPLEMENTED / LIMITATIONS
+- Cross-repository and cross-branch clipboard transfer is not supported.
+- GitHub does not provide a single atomic transaction for these Contents API operations. If a later write/delete fails, earlier destination writes may remain; for Move, source cleanup starts only after all destination writes succeed.
+- Each file is committed separately, so very large folders may be slow and may encounter API rate limits.
+- Empty folders are not transferred because Git tracks files, not empty directories.
+NEEDS TESTING
+- Android build and device UI testing for selecting multiple files/folders and navigating to destination.
+- Test Copy and Move with text and binary files, nested folders, large files, existing destination collisions, branch/repository switching, and partial API failures.
+- Test with a non-critical repository first; never use destructive Move on the only copy of important files until verified.
+FILES CHANGED
+- app/src/MainActivity.kt
+- README.md
+- REQUIREMENTS.txt
+
+
+## PHASE 4 — Secure GitHub token persistence (2026-12-16)
+IMPLEMENTED IN SOURCE (BUILD / DEVICE TEST PENDING)
+- GitHub Personal Access Tokens are encrypted with AES/GCM/NoPadding before being stored in app-private SharedPreferences.
+- The AES encryption key is generated and retained by Android Keystore; the key itself is not written into the app preferences.
+- A fresh random GCM IV is generated for each encryption and stored alongside the ciphertext.
+- Existing installations that contain the legacy plaintext `token` preference attempt a one-time migration to encrypted storage, then remove the plaintext preference.
+- If encryption fails, the app does not fall back to saving the token in plaintext; it shows a warning and removes the stored credential.
+- If a previously encrypted token cannot be decrypted (for example, after app data/key invalidation), the app asks the user to enter the token again.
+- Other session fields (token type, Note, Owner, Repository, Branch) continue to be stored as before; only the GitHub token receives this encryption.
+
+NOT IMPLEMENTED / LIMITATIONS
+- This does not protect a token while it is visible in the app's token input field or while it is held in process memory.
+- No biometric/device-credential prompt is required to decrypt the token; encryption relies on Android Keystore's app/device security.
+- Clearing app data or uninstalling the app can make the Keystore key unavailable, requiring the token to be entered again.
+- This phase does not add archive formats, multi-item Share, or InWorking Browser / Cloudflare handoff.
+
+NEEDS BUILD / DEVICE TESTING
+- Run assembleDebug / GitHub Actions to verify Android API compatibility and Kotlin compilation.
+- Test fresh token save/reopen, migration from a previous plaintext session, invalidated/missing Keystore key, and encryption failure handling.
+- Confirm the old plaintext `token` preference is removed after migration and no plaintext fallback is written.
+- Test on Android API 23 and a current Android version.
+
+FILES CHANGED IN PHASE 4
+- app/src/MainActivity.kt — Android Keystore AES-GCM encryption/decryption, legacy token migration, and secure-failure handling.
+- README.md — documented encrypted token persistence and recovery behavior.
+- REQUIREMENTS.txt — phase status, limitations, and verification checklist.
+- No files or directories were deleted; no Gradle, package, application ID, or GitHub Actions workflow settings were changed.
+
+
+## PHASE 5 — Share repository files and folders (2026-12-16)
+IMPLEMENTED IN SOURCE (BUILD / DEVICE TEST PENDING)
+- Added a Share action to the repository toolbar.
+- When files/folders are selected, Share packages the selected paths and tracked descendants into one ZIP while avoiding duplicate nested selections.
+- When no paths are selected, Share packages the complete currently loaded repository tree.
+- File content is fetched from the selected GitHub branch; when Contents API omits inline Base64 content, the implementation attempts the Git Blobs API using the blob SHA.
+- The ZIP is placed in app-private cache and shared with Android ACTION_SEND / Sharesheet using AndroidX FileProvider and a temporary content URI read grant.
+- This allows the user to choose any compatible Android target. InWorking can appear if installed and registered to accept ZIP shares; no direct InWorking API or Cloudflare integration is claimed in this phase.
+
+NOT IMPLEMENTED / LIMITATIONS
+- Share exports a ZIP archive only; it does not send a live repository link or individual files as separate attachments.
+- Sharing uses the currently loaded tree data. Refresh the repository before sharing to ensure the list is current.
+- GitHub API limits, binary/blob size limits, network failures, and device cache space can affect large shares.
+- Temporary cache files are not permanent backups and Android may clear them.
+- Android Sharesheet target availability depends on installed apps and their supported MIME types.
+
+NEEDS BUILD / DEVICE TESTING
+- Run assembleDebug via Android Studio or GitHub Actions and confirm AndroidX Core dependency resolution.
+- Test Share with no selection (whole repository), one file, multiple files, one folder, nested folders, and overlapping folder/file selections.
+- Test text and binary files, larger files that require Git Blobs fallback, empty repository, stale tree, invalid token, offline/network failure, and insufficient cache space.
+- Confirm Android Sharesheet opens, recipient apps can read the ZIP, and InWorking appears if installed and configured for ZIP sharing.
+- Confirm FileProvider authority and cache path work on Android API 23 and current Android versions.
+
+FILES CHANGED IN PHASE 5
+- app/src/MainActivity.kt — Share action; selected-path / whole-repository ZIP preparation; GitHub contents/blob download fallback; Android Sharesheet handoff.
+- app/build.gradle — AndroidX Core dependency for FileProvider.
+- app/src/main/AndroidManifest.xml — non-exported FileProvider declaration and URI grants.
+- app/src/main/res/xml/file_paths.xml — private cache path exposed to FileProvider.
+- README.md — Phase 5 user instructions and limits.
+- REQUIREMENTS.txt — Phase 5 implementation, limits, and test checklist.
+- No existing source files or project directories were deleted. No package/application ID or GitHub Actions workflow was changed.
+
+
+PHASE 6 — ARCHIVE IMPORT FORMATS
+IMPLEMENTED IN SOURCE
+- Import picker accepts ZIP, TAR, TAR.GZ/TGZ, TAR.BZ2/TBZ2 and TAR.XZ/TXZ file types.
+- ZIP extraction continues through the existing ZIP reader.
+- TAR archives are extracted after optional GZIP, BZIP2 or XZ decompression.
+- Standalone GZIP, BZIP2 and XZ streams are imported as one file, using the original display name with the compression suffix removed.
+- Archive entry paths are normalized and checked against the temporary extraction root; absolute paths and dot-dot traversal entries are rejected.
+- Extracted files are published using the existing Git tree/commit import flow.
+- RAR and 7Z are explicitly rejected with an explanatory message; they are not treated as regular files.
+- Project export remains ZIP in this phase.
+
+NOT IMPLEMENTED IN PHASE 6
+- RAR extraction.
+- 7Z extraction.
+- Creating TAR/TAR.GZ/BZIP2/XZ/7Z/RAR exports; export remains ZIP.
+- Password-protected or encrypted archive extraction.
+- Split/multipart archives.
+
+NEEDS BUILD / DEVICE / LIVE TEST
+- Resolve and build Apache Commons Compress 1.27.1 and XZ 1.10 dependencies in Android Gradle.
+- Verify import of ZIP, TAR, TGZ, TBZ2 and TXZ samples on Android.
+- Verify standalone GZIP/BZIP2/XZ imports and resulting filename handling.
+- Verify malformed archives, large archives, duplicate paths, symlinks, and path traversal are safely handled.
+- Verify GitHub commit behavior and API limits for large extracted projects.
+- Full assembleDebug and device tests have not been run in this environment.
+
+FILES CHANGED IN PHASE 6
+- app/src/MainActivity.kt — archive picker and safe extraction for ZIP/TAR/compressed TAR and single-file compressed streams.
+- app/build.gradle — Apache Commons Compress and XZ dependencies.
+- README.md — phase 6 archive support documentation.
+- REQUIREMENTS.txt — implementation status and test ledger.
+
+
+## Phase 7 — RAR and 7Z archive import
+IMPLEMENTED IN SOURCE (BUILD / DEVICE TEST PENDING)
+- Import Project now recognizes `.rar` and `.7z` files in addition to the existing ZIP, TAR, TAR.GZ/TGZ, TAR.BZ2/TBZ2, TAR.XZ/TXZ, GZIP, BZIP2 and XZ formats.
+- 7Z extraction uses Apache Commons Compress `SevenZFile`; RAR extraction uses Junrar 8.1.2 in extraction-only mode.
+- RAR/7Z source documents are copied to temporary app-private files because these archive readers require file-based/random-access input.
+- Temporary source archive files are deleted after extraction attempts.
+- Extracted entry paths are normalized and checked against the temporary extraction root; absolute paths and `.` / `..` traversal segments are rejected.
+- The import continues to publish the extracted project as one Git commit through the existing import flow.
+- The Android document picker now includes common RAR and 7Z MIME types.
+
+NOT IMPLEMENTED / LIMITATIONS
+- Password-protected RAR/7Z archives do not yet have an in-app password prompt and may fail to extract.
+- Multi-volume archive sets are not guaranteed; select a complete single-file archive.
+- This app only extracts RAR archives; it does not create or modify RAR archives.
+- Extraction can require temporary storage roughly comparable to the archive's expanded size.
+- A successful source edit is not proof of compilation or device compatibility.
+
+NEEDS BUILD / DEVICE TESTING
+- Run `gradle assembleDebug` or the GitHub Actions workflow and resolve any dependency/API errors.
+- Test plain ZIP, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, GZIP, BZIP2, XZ, RAR and 7Z archives.
+- Test nested folders, empty directories, non-ASCII filenames, corrupt archives, and archives containing absolute or `../` paths.
+- Confirm temporary archive files are removed after both success and failure.
+- Test on Android API 23 and a current Android version.
+
+FILES CHANGED IN PHASE 7
+- `app/src/MainActivity.kt` — added 7Z/RAR extraction, temporary archive staging, MIME filters, and shared path validation.
+- `app/build.gradle` — added Junrar 8.1.2 for RAR extraction.
+- `README.md` — documented the expanded import formats and limitations.
+- `REQUIREMENTS.txt` — recorded implementation status and test checklist.
+- No files or directories were deleted; project name, package/application ID, and GitHub Actions branch trigger remain unchanged.
+
+
+NEW UPDATE — REPORT RESULT INDICATOR
+- IMPLEMENTED: A circular indicator is shown at the right edge of the report bar.
+- IMPLEMENTED: The indicator blinks green when a recognized successful completion message is reported.
+- IMPLEMENTED: The indicator blinks red when an operation reports an Error.
+- IMPLEMENTED: The last result color remains visible during progress messages and changes only when a subsequent success or failure is reported.
+- PARTIAL / NEEDS TESTING: Success detection currently uses completion-message keywords; verify all operations on-device and add explicit result events where an operation's final message does not match these keywords.

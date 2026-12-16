@@ -3,7 +3,11 @@ package com.androidgithubtransfer
 import android.app.Activity
 import android.os.Bundle
 import android.content.Intent
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.net.Uri
+import androidx.core.content.FileProvider
+import androidx.documentfile.provider.DocumentFile
 import android.graphics.Color
 import android.graphics.Typeface
 import android.text.Editable
@@ -16,9 +20,21 @@ import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.Executors
+import org.apache.commons.compress.compressors.CompressorStreamFactory
+import org.apache.commons.compress.archivers.ArchiveStreamFactory
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.CompressorException
+import org.apache.commons.compress.archivers.ArchiveException
+import org.apache.commons.compress.archivers.sevenz.SevenZFile
+import com.github.junrar.Archive as JunrarArchive
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -31,6 +47,8 @@ class MainActivity : Activity() {
     private lateinit var tree: LinearLayout
     private lateinit var editor: EditText
     private lateinit var status: TextView
+    private lateinit var reportIndicator: TextView
+    private var reportResultState: String = "neutral"
     private lateinit var pathLabel: TextView
     private var currentPath = ""
     private var currentSha: String? = null
@@ -43,18 +61,74 @@ class MainActivity : Activity() {
     private lateinit var subTree: LinearLayout
     private var selectedManagerFolder = ""
     private var restoringState = false
+    private var transferClipboard = emptyList<String>()
+    private var transferClipboardMove = false
+    private var transferClipboardRepository = ""
+    private var transferClipboardBranch = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         buildUi()
+        loadBookmarks()
         restoreSession()
     }
 
+    private val tokenKeyAlias = "AndroidGitHubTransfer.TokenKey.v1"
+
+    private fun getOrCreateTokenKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = keyStore.getKey(tokenKeyAlias, null) as? SecretKey
+        if (existing != null) return existing
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                tokenKeyAlias,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    private fun encryptToken(plainText: String): String {
+        if (plainText.isEmpty()) return ""
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateTokenKey())
+        val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val payload = cipher.iv + encrypted
+        return android.util.Base64.encodeToString(payload, android.util.Base64.NO_WRAP)
+    }
+
+    private fun decryptToken(encoded: String): String {
+        if (encoded.isEmpty()) return ""
+        val payload = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+        require(payload.size > 12) { "Encrypted token data is incomplete" }
+        val iv = payload.copyOfRange(0, 12)
+        val encrypted = payload.copyOfRange(12, payload.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateTokenKey(), GCMParameterSpec(128, iv))
+        return String(cipher.doFinal(encrypted), Charsets.UTF_8)
+    }
+
     private fun saveSession() {
-        getSharedPreferences("github_session", MODE_PRIVATE).edit()
-            .putString("token", token.text.toString())
-            .putInt("tokenKind", tokenKind.selectedItemPosition)
+        val prefs = getSharedPreferences("github_session", MODE_PRIVATE)
+        val edit = prefs.edit()
+        try {
+            edit.putString("token_encrypted", encryptToken(token.text.toString()))
+            edit.remove("token")
+        } catch (e: Exception) {
+            // Never fall back to writing the credential in plaintext.
+            edit.remove("token")
+            edit.remove("token_encrypted")
+            runOnUiThread {
+                Toast.makeText(this, "Token could not be saved securely. Keep it copied before leaving.", Toast.LENGTH_LONG).show()
+            }
+        }
+        edit.putInt("tokenKind", tokenKind.selectedItemPosition)
             .putString("tokenNote", noteField.text.toString())
             .putString("owner", owner.text.toString())
             .putString("repo", repo.text.toString())
@@ -65,7 +139,26 @@ class MainActivity : Activity() {
     private fun restoreSession() {
         val prefs = getSharedPreferences("github_session", MODE_PRIVATE)
         restoringState = true
-        token.setText(prefs.getString("token", ""))
+        val encrypted = prefs.getString("token_encrypted", null)
+        val legacyPlain = prefs.getString("token", null)
+        val restoredToken = try {
+            when {
+                encrypted != null -> decryptToken(encrypted)
+                legacyPlain != null -> legacyPlain
+                else -> ""
+            }
+        } catch (e: Exception) {
+            ""
+        }
+        token.setText(restoredToken)
+        // Migrate older plaintext sessions to Android Keystore-backed encryption.
+        if (encrypted == null && legacyPlain != null) {
+            try {
+                prefs.edit().putString("token_encrypted", encryptToken(legacyPlain)).remove("token").apply()
+            } catch (_: Exception) {
+                prefs.edit().remove("token").remove("token_encrypted").apply()
+            }
+        }
         tokenKind.setSelection(prefs.getInt("tokenKind", 0).coerceIn(0, 1))
         noteField.setText(prefs.getString("tokenNote", ""))
         owner.setText(prefs.getString("owner", ""))
@@ -73,6 +166,9 @@ class MainActivity : Activity() {
         branch.setText(prefs.getString("branch", "main"))
         activeToken = token.text.toString().trim()
         restoringState = false
+        if (encrypted != null && restoredToken.isEmpty()) {
+            Toast.makeText(this, "Saved token could not be decrypted. Please enter it again.", Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun onPause() {
@@ -169,8 +265,28 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(6), 0, dp(8))
         }
-        status = TextView(this).apply { text = "Ready • AndroidGitHubTransfer"; textSize = 12f; setTextColor(Color.DKGRAY) }
-        page.addView(status)
+        status = TextView(this).apply {
+            text = "Ready • AndroidGitHubTransfer"
+            textSize = 12f
+            setTextColor(Color.DKGRAY)
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+        }
+        reportIndicator = TextView(this).apply {
+            text = "●"
+            textSize = 23f
+            gravity = Gravity.CENTER
+            setTextColor(Color.GRAY)
+            contentDescription = "No completed operation yet"
+            setPadding(dp(8), 0, dp(8), 0)
+        }
+        val reportBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(4), 0)
+            addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(reportIndicator, LinearLayout.LayoutParams(dp(42), dp(42)))
+        }
+        page.addView(reportBar)
         setContentView(page)
 
         val authTitle = TextView(this).apply { text = "GitHub connection"; textStyleBold(); textSize = 16f }
@@ -199,8 +315,13 @@ class MainActivity : Activity() {
         // Keep the account-wide repository list directly visible, separate from the
         // horizontally scrolling project-action strip.
         val allReposRow = row(content)
+        allReposRow.addView(button("NEW REPOSITORY") { createRepositoryDialog() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(5))
+            }
+        })
         allReposToggle = button("ALL REPOSITORIES  ▼") { toggleAllRepositories() }.apply {
-            layoutParams = LinearLayout.LayoutParams(-1, dp(48)).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                 setMargins(dp(2), dp(3), dp(2), dp(5))
             }
         }
@@ -211,8 +332,36 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.rgb(247, 249, 252))
             setPadding(dp(5), dp(5), dp(5), dp(5))
         }
+        val sortRow = row(allRepositoriesPanel)
+        repositorySortSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("Date", "Work type (topics)", "Output type (language)", "Name", "Size"))
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    repositorySortKey = listOf("Date", "Work type (topics)", "Output type (language)", "Name", "Size").getOrElse(position) { "Date" }
+                    if (cachedRepositories.length() > 0) renderAllRepositoriesPanel()
+                }
+            }
+        }
+        repositorySortDirection = button("DESCENDING") {
+            repositorySortDescending = !repositorySortDescending
+            repositorySortDirection.text = if (repositorySortDescending) "DESCENDING" else "ASCENDING"
+            if (cachedRepositories.length() > 0) renderAllRepositoriesPanel()
+        }.apply { layoutParams = LinearLayout.LayoutParams(dp(145), dp(48)) }
+        sortRow.addView(repositorySortSpinner)
+        sortRow.addView(repositorySortDirection)
         val allRepoActions = horizontalButtonStrip(allRepositoriesPanel)
         allRepoActions.addView(button("REFRESH LIST") { loadAllRepositoriesIntoPanel() })
+        allRepoActions.addView(button("SHOW BOOKMARKS") {
+            showBookmarksOnly = true
+            loadAllRepositoriesIntoPanel()
+        })
+        allRepoActions.addView(button("SHOW ALL") {
+            showBookmarksOnly = false
+            loadAllRepositoriesIntoPanel()
+        })
         allRepoActions.addView(button("SAVE LIST TXT") { saveAllRepositoriesAsTxt() })
         allRepoActions.addView(button("SELECT ALL") {
             for (i in 0 until allRepositoriesList.childCount) {
@@ -238,7 +387,10 @@ class MainActivity : Activity() {
         // One horizontally scrollable toolbar keeps project actions aligned in one row.
         val actions = horizontalButtonStrip(content)
         actions.addView(button("Import Project") { importProject() })
+        actions.addView(button("Import Files") { chooseImportFiles() })
+        actions.addView(button("Import Folder") { chooseImportFolder() })
         actions.addView(button("Export Project") { exportProject() })
+        actions.addView(button("Share") { shareRepositoryContent() })
         actions.addView(button("Delete Repository") { deleteProject() })
         actions.addView(button("Delete Repositories (Bulk)") { showAllRepositories() })
         actions.addView(button("Replace This Project") { replaceProject() }.apply {
@@ -249,7 +401,8 @@ class MainActivity : Activity() {
             setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(76, 175, 80)))
             setTextColor(Color.WHITE)
         })
-        actions.addView(button("Move") { moveItem() })
+        actions.addView(button("Copy") { stageTransfer(false) })
+        actions.addView(button("Move") { stageTransfer(true) })
         actions.addView(button("Paste") { pasteItem() })
         actions.addView(button("Add File") { addFile() })
         actions.addView(button("Add Folder") { addFolder() })
@@ -359,9 +512,40 @@ class MainActivity : Activity() {
     }
 
     private fun TextView.textStyleBold() { setTypeface(typeface, Typeface.BOLD) }
+    private fun updateReportIndicator(state: String, description: String) {
+        if (reportResultState == state) return
+        reportResultState = state
+        val color = when (state) {
+            "success" -> Color.rgb(34, 170, 75)
+            "failure" -> Color.rgb(220, 45, 45)
+            else -> Color.GRAY
+        }
+        reportIndicator.setTextColor(color)
+        reportIndicator.contentDescription = description
+        reportIndicator.clearAnimation()
+        if (state == "success" || state == "failure") {
+            val blink = android.view.animation.AlphaAnimation(1.0f, 0.25f).apply {
+                duration = 650
+                repeatMode = android.view.animation.Animation.REVERSE
+                repeatCount = android.view.animation.Animation.INFINITE
+            }
+            reportIndicator.startAnimation(blink)
+        }
+    }
+
     private fun status(s: String) {
         runOnUiThread {
-            if (s.startsWith("Error:", ignoreCase = true)) {
+            val isFailure = s.startsWith("Error:", ignoreCase = true)
+            val normalized = s.lowercase(java.util.Locale.ROOT)
+            val isCompletion = !isFailure && listOf(
+                "complete", "completed", "success", "successful", "created",
+                "deleted", "saved", "committed", "imported", "exported",
+                "moved", "updated", "connected", "verified", "added"
+            ).any { normalized.contains(it) }
+            if (isFailure) updateReportIndicator("failure", "Last operation failed")
+            else if (isCompletion) updateReportIndicator("success", "Last operation succeeded")
+
+            if (isFailure) {
                 status.text = "Ready • AndroidGitHubTransfer"
                 val detail = s.removePrefix("Error:").trim()
                 val message = if (detail.contains("HTTP 401", ignoreCase = true) ||
@@ -668,12 +852,47 @@ class MainActivity : Activity() {
     private lateinit var allRepositoriesList: LinearLayout
     private lateinit var allReposToggle: Button
     private var allRepositoriesExpanded = false
+    private var showBookmarksOnly = false
+    private var repositorySortKey = "Date"
+    private var repositorySortDescending = true
+    private lateinit var repositorySortSpinner: Spinner
+    private lateinit var repositorySortDirection: Button
     private val selectedRepositoryNames = linkedSetOf<String>()
+    private val bookmarkedRepositories = linkedSetOf<String>()
+
+    private fun loadBookmarks() {
+        bookmarkedRepositories.clear()
+        bookmarkedRepositories.addAll(
+            getSharedPreferences("repository_bookmarks", MODE_PRIVATE)
+                .getStringSet("items", emptySet()) ?: emptySet()
+        )
+    }
+
+    private fun saveBookmarks() {
+        getSharedPreferences("repository_bookmarks", MODE_PRIVATE).edit()
+            .putStringSet("items", bookmarkedRepositories.toSet()).apply()
+    }
     private fun openFile(path: String) = runTask("Opening $path…") {
         val obj = request("GET", "${baseRepo()}/contents/${path.split("/").joinToString("/") { enc(it) }}?ref=${enc(branch.text.toString())}")
-        val content = android.util.Base64.decode(obj.getString("content").replace("\n",""), android.util.Base64.DEFAULT)
-        currentFile = path; currentSha = obj.optString("sha")
-        runOnUiThread { pathLabel.text = path; editor.setText(String(content, Charsets.UTF_8)); status("Opened $path") }
+        val encoded = obj.optString("content").replace("\n","")
+        if (encoded.isBlank() && obj.optLong("size", 0L) > 0L) throw Exception("GitHub did not return file content (large or unsupported file). Download/export it instead.")
+        val content = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+        if (isLikelyImageFile(path, content)) {
+            currentFile = null; currentSha = null
+            runOnUiThread {
+                pathLabel.text = path
+                editor.setText("")
+                try { showImagePreview(path, content); status("Image preview opened: $path") }
+                catch (e: Exception) { status("Image cannot be previewed here; original file remains available: ${e.message}") }
+            }
+        } else if (isLikelyBinaryFile(path, content)) {
+            currentFile = null; currentSha = null
+            runOnUiThread { pathLabel.text = path; editor.setText(""); status("Binary file detected. It is not editable as text; use repository ZIP export to retrieve it.") }
+        } else {
+            val textContent = String(content, Charsets.UTF_8).removePrefix("\uFEFF")
+            currentFile = path; currentSha = obj.optString("sha")
+            runOnUiThread { pathLabel.text = path; editor.setText(textContent); status("Opened as text: $path") }
+        }
     }
     private fun saveFile(path: String, message: String, delete: Boolean = false, newPath: String? = null) {
         val encodedPath = path.split("/").joinToString("/") { enc(it) }
@@ -816,27 +1035,518 @@ class MainActivity : Activity() {
         replaceOnImport = true
         chooseImportZip()
     }
-    private fun moveItem() {
-        if (selectedPath.isBlank()) { status("Long-press a file or folder first"); return }
-        prompt("Move selected item", "new path") { dest ->
-            runTask("Moving…") {
-                if (selectedPath.endsWith("/")) throw Exception("Folder moves are not supported by GitHub Contents API in this starter")
-                val old = request("GET","${baseRepo()}/contents/${selectedPath.split("/").joinToString("/") { enc(it) }}?ref=${enc(branch.text.toString())}")
-                val bytes = android.util.Base64.decode(old.getString("content").replace("\n",""),android.util.Base64.DEFAULT)
-                putRepositoryFile(dest, bytes, "Move $selectedPath to $dest")
-                request("DELETE","${baseRepo()}/contents/${selectedPath.split("/").joinToString("/") { enc(it) }}",
-                    JSONObject().put("message","Remove $selectedPath").put("branch",branch.text.toString()).put("sha",old.getString("sha")))
-                selectedPath = ""; loadTree()
+    private fun stageTransfer(move: Boolean) {
+        val chosen = (selectedPaths.toList() + listOf(selectedPath).filter { it.isNotBlank() })
+            .map { it.trim('/') }.filter { it.isNotBlank() }.distinct()
+        if (chosen.isEmpty()) { status("Select one or more files or folders first"); return }
+        val roots = chosen.filter { candidate -> chosen.none { other -> other != candidate && candidate.startsWith("$other/") } }
+        transferClipboard = roots
+        transferClipboardMove = move
+        transferClipboardRepository = "${owner.text.toString().trim()}/${repo.text.toString().trim()}"
+        transferClipboardBranch = branch.text.toString().trim().ifBlank { "main" }
+        status("${if (move) "Move" else "Copy"} ready: ${roots.size} item(s). Open the destination folder and tap Paste.")
+    }
+
+    private fun pasteItem() {
+        if (transferClipboard.isEmpty()) { status("Nothing to paste. Select items and tap Copy or Move first."); return }
+        val activeRepository = "${owner.text.toString().trim()}/${repo.text.toString().trim()}"
+        val activeBranch = branch.text.toString().trim().ifBlank { "main" }
+        if (activeRepository != transferClipboardRepository || activeBranch != transferClipboardBranch) {
+            status("Clipboard belongs to ${transferClipboardRepository} • ${transferClipboardBranch}. Select and copy/move again for this repository/branch.")
+            return
+        }
+        val destination = currentPath.trim('/')
+        val mode = if (transferClipboardMove) "move" else "copy"
+        confirm("${mode.replaceFirstChar { it.uppercase() }} ${transferClipboard.size} selected item(s) into ${destination.ifBlank { "repository root" }}? Existing destination files are protected from overwrite.") {
+            runTask("${mode.replaceFirstChar { it.uppercase() }} in progress…") {
+                val sourceRoots = transferClipboard.toList()
+                val filePaths = linkedSetOf<String>()
+                for (i in 0 until treeData.length()) {
+                    val item = treeData.optJSONObject(i) ?: continue
+                    if (item.optString("type") != "blob") continue
+                    val path = item.optString("path")
+                    if (sourceRoots.any { path == it || path.startsWith("$it/") }) filePaths.add(path)
+                }
+                if (filePaths.isEmpty()) throw Exception("No tracked files found under the selected items. Refresh the repository and retry.")
+                val mappings = filePaths.sorted().map { source ->
+                    val root = sourceRoots.firstOrNull { source == it || source.startsWith("$it/") }
+                        ?: throw Exception("Could not map source path: $source")
+                    val relative = source.removePrefix(root).trimStart('/')
+                    val newRoot = listOf(destination, root.substringAfterLast('/')).filter { it.isNotBlank() }.joinToString("/")
+                    val target = if (relative.isBlank()) newRoot else "$newRoot/$relative"
+                    if (target == source || target.startsWith("$source/")) throw Exception("Destination cannot be inside the source item: $source")
+                    source to target
+                }
+                if (mappings.map { it.second }.distinct().size != mappings.size) throw Exception("Two source items map to the same destination path")
+                val sourceSet = filePaths.toSet()
+                val existingTargets = mappings.map { it.second }.filter { target -> target !in sourceSet && sourceSet.none { it == target } && treeDataHasPath(target) }
+                if (existingTargets.isNotEmpty()) throw Exception("Destination already contains: ${existingTargets.take(5).joinToString()}. Choose another folder to avoid overwriting existing files.")
+                var transferred = 0
+                for ((source, target) in mappings) {
+                    val obj = request("GET", "${baseRepo()}/contents/${source.split("/").joinToString("/") { enc(it) }}?ref=${enc(branch.text.toString())}")
+                    var encoded = obj.optString("content").replace("\n", "")
+                    if (encoded.isBlank()) {
+                        // Contents API omits content for some large files; fetch the Git blob instead.
+                        val sha = treeDataSha(source) ?: throw Exception("GitHub omitted content and no Git blob SHA is available for $source")
+                        encoded = request("GET", "${baseRepo()}/git/blobs/${enc(sha)}").optString("content").replace("\n", "")
+                    }
+                    if (encoded.isBlank()) throw Exception("GitHub returned no readable content for $source")
+                    val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                    putRepositoryFile(target, bytes, "${if (transferClipboardMove) "Move" else "Copy"} $source to $target")
+                    transferred++
+                }
+                if (transferClipboardMove) {
+                    // Delete only after all destination writes succeed. Each delete uses a fresh SHA.
+                    for (source in sourceRoots) {
+                        val paths = filePaths.filter { it == source || it.startsWith("$source/") }
+                            .sortedByDescending { it.count { c -> c == '/' } }
+                        for (path in paths) {
+                            val latest = request("GET", "${baseRepo()}/contents/${path.split("/").joinToString("/") { enc(it) }}?ref=${enc(branch.text.toString())}")
+                            val sha = latest.optString("sha").takeIf { it.isNotBlank() } ?: throw Exception("Missing current SHA for $path; destination was created but source cleanup stopped")
+                            request("DELETE", "${baseRepo()}/contents/${path.split("/").joinToString("/") { enc(it) }}", JSONObject()
+                                .put("message", "Move $path").put("branch", branch.text.toString()).put("sha", sha))
+                        }
+                    }
+                }
+                transferClipboard = emptyList()
+                transferClipboardMove = false
+                transferClipboardRepository = ""; transferClipboardBranch = ""
+                selectedPaths.clear(); selectedPath = ""
+                status("${if (mode == "move") "Moved" else "Copied"} $transferred file(s). Refreshing repository…")
+                loadTree()
             }
         }
     }
-    private fun pasteItem() { status("Paste: choose a destination after selecting an item; clipboard transfer is planned for the next implementation pass") }
-    private fun importProject() { replaceOnImport = false; chooseImportZip() }
-    private fun chooseImportZip() {
+    private fun treeDataHasPath(path: String): Boolean {
+        for (i in 0 until treeData.length()) {
+            if (treeData.optJSONObject(i)?.optString("path") == path) return true
+        }
+        return false
+    }
+
+    private fun treeDataSha(path: String): String? {
+        for (i in 0 until treeData.length()) {
+            val item = treeData.optJSONObject(i) ?: continue
+            if (item.optString("path") == path) return item.optString("sha").takeIf { it.isNotBlank() }
+        }
+        return null
+    }
+
+    // Share selected files/folders, or the whole repository when nothing is selected, as a ZIP.
+    // Android's Sharesheet lets the user choose messaging, cloud storage, or another compatible app.
+    private fun shareRepositoryContent() {
+        runTask("Preparing repository share ZIP…") {
+            activeToken = token.text.toString().trim()
+            if (activeToken.isBlank()) throw Exception("Enter and verify a GitHub token before sharing repository content")
+            requireRepositoryFields()
+            val roots = if (selectedPaths.isEmpty()) listOf("") else selectedPaths.filter { candidate ->
+                selectedPaths.none { other -> other != candidate && candidate.startsWith("$other/") }
+            }
+            val files = mutableListOf<String>()
+            for (i in 0 until treeData.length()) {
+                val item = treeData.optJSONObject(i) ?: continue
+                if (item.optString("type") != "blob") continue
+                val path = item.optString("path")
+                if (roots.any { it.isBlank() || path == it || path.startsWith("$it/") }) files.add(path)
+            }
+            if (files.isEmpty()) throw Exception("No tracked files found for sharing. Refresh the repository first.")
+            val outDir = java.io.File(cacheDir, "shared_repository").apply { mkdirs() }
+            val safeRepo = repo.text.toString().trim().ifBlank { "repository" }.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val zipFile = java.io.File(outDir, "${safeRepo}_${System.currentTimeMillis()}_share.zip")
+            java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(java.io.FileOutputStream(zipFile))).use { zip ->
+                var completed = 0
+                for (path in files) {
+                    val encodedPath = path.split("/").joinToString("/") { enc(it) }
+                    val obj = request("GET", "${baseRepo()}/contents/$encodedPath?ref=${enc(branch.text.toString().trim().ifBlank { "main" })}")
+                    var content = obj.optString("content").replace("\n", "")
+                    if (content.isBlank() && obj.optLong("size", 0L) > 0L) {
+                        val sha = obj.optString("sha").ifBlank { treeDataSha(path).orEmpty() }
+                        if (sha.isBlank()) throw Exception("GitHub did not return a blob ID for $path")
+                        content = request("GET", "${baseRepo()}/git/blobs/$sha").optString("content").replace("\n", "")
+                    }
+                    if (content.isBlank() && obj.optLong("size", 0L) > 0L) throw Exception("GitHub did not return downloadable content for $path")
+                    val bytes = android.util.Base64.decode(content, android.util.Base64.DEFAULT)
+                    zip.putNextEntry(java.util.zip.ZipEntry(path)); zip.write(bytes); zip.closeEntry()
+                    completed++
+                    status("Preparing share ZIP: $completed / ${files.size} files…")
+                }
+            }
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", zipFile)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "application/zip"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "${repo.text.toString().trim()} repository files")
+                putExtra(Intent.EXTRA_TEXT, "${owner.text.toString().trim()}/${repo.text.toString().trim()} • branch ${branch.text.toString().trim()}")
+                clipData = android.content.ClipData.newUri(contentResolver, "Repository ZIP", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            runOnUiThread {
+                try { startActivity(Intent.createChooser(send, "Share repository ZIP")); status("Share ZIP ready (${files.size} files)") }
+                catch (e: Exception) { status("Could not open Android Sharesheet: ${e.message}") }
+            }
+        }
+    }
+
+
+    // General-purpose file intake: accepts every MIME type and preserves original bytes.
+    private fun chooseImportFiles() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE); type = "application/zip"
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        startActivityForResult(i, 4103)
+    }
+
+    private fun importSelectedFiles(uris: List<Uri>) {
+        importDocumentFiles(uris.map { displayName(it) to it })
+    }
+
+    private fun importDocumentFiles(files: List<Pair<String, Uri>>) = runTask("Importing selected files…") {
+        activeToken = token.text.toString().trim()
+        if (activeToken.isBlank()) throw Exception("Enter and verify a GitHub token before importing")
+        requireRepositoryFields()
+        if (files.isEmpty()) throw Exception("No files were selected")
+        val branchName = branch.text.toString().trim().ifBlank { "main" }
+        val ref = request("GET", "${baseRepo()}/git/ref/heads/${enc(branchName)}")
+        val parentSha = ref.getJSONObject("object").getString("sha")
+        val parentCommit = request("GET", "${baseRepo()}/git/commits/$parentSha")
+        val baseTreeSha = parentCommit.getJSONObject("tree").getString("sha")
+        val treeItems = JSONArray()
+        val existingTree = request("GET", "${baseRepo()}/git/trees/$baseTreeSha?recursive=1").optJSONArray("tree") ?: JSONArray()
+        val existingPaths = mutableSetOf<String>()
+        for (i in 0 until existingTree.length()) {
+            val item = existingTree.getJSONObject(i)
+            if (item.optString("type") == "blob") existingPaths.add(item.optString("path"))
+        }
+        val usedNames = mutableSetOf<String>()
+        var uploaded = 0
+        // Base64 JSON uploads temporarily expand data in memory; keep this conservative.
+        val maxFileBytes = 15L * 1024L * 1024L
+
+        for ((relativeName, uri) in files) {
+            val safeParts = relativeName.replace('\\', '/').split('/').filter { it.isNotBlank() }
+            if (safeParts.isEmpty() || safeParts.any { it == "." || it == ".." }) {
+                throw Exception("Unsafe imported file path: $relativeName")
+            }
+            val originalName = safeParts.last().replace(Regex("[\\u0000-\\u001F]"), "_")
+                .ifBlank { "imported-file-${uploaded + 1}" }
+            val subfolder = safeParts.dropLast(1).joinToString("/")
+            val folderPrefix = listOf(currentPath.trim('/'), subfolder).filter { it.isNotBlank() }.joinToString("/")
+                .let { if (it.isBlank()) "" else "$it/" }
+            val dot = originalName.lastIndexOf('.')
+            val stem = if (dot > 0) originalName.substring(0, dot) else originalName
+            val ext = if (dot > 0) originalName.substring(dot) else ""
+            var suffix = 1
+            var targetName: String
+            do {
+                targetName = folderPrefix + if (suffix == 1) originalName else "$stem ($suffix)$ext"
+                suffix++
+            } while (targetName in existingPaths || !usedNames.add(targetName))
+
+            val temp = java.io.File(cacheDir, "agt_import_${System.nanoTime()}.bin")
+            try {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    java.io.FileOutputStream(temp).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            total += n
+                            if (total > maxFileBytes) throw Exception("$originalName exceeds the 15 MB per-file limit for this import method")
+                            output.write(buffer, 0, n)
+                        }
+                    }
+                } ?: throw Exception("Cannot read $originalName")
+                val bytes = temp.readBytes()
+                val blob = request("POST", "${baseRepo()}/git/blobs",
+                    JSONObject().put("content", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+                        .put("encoding", "base64"))
+                treeItems.put(JSONObject().put("path", targetName).put("mode", "100644")
+                    .put("type", "blob").put("sha", blob.getString("sha")))
+                uploaded++
+                status("Importing files: $uploaded / ${files.size}…")
+            } finally {
+                temp.delete()
+            }
+        }
+        val newTree = request("POST", "${baseRepo()}/git/trees",
+            JSONObject().put("base_tree", baseTreeSha).put("tree", treeItems))
+        val commit = request("POST", "${baseRepo()}/git/commits",
+            JSONObject().put("message", "Import $uploaded file(s)")
+                .put("tree", newTree.getString("sha")).put("parents", JSONArray().put(parentSha)))
+        request("PATCH", "${baseRepo()}/git/refs/heads/${enc(branchName)}",
+            JSONObject().put("sha", commit.getString("sha")).put("force", false))
+        status("File import complete: $uploaded file(s) added in one Git commit")
+        loadTree()
+    }
+
+
+    private fun chooseImportFolder() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        startActivityForResult(intent, 4104)
+    }
+
+    private fun collectFolderFiles(folder: DocumentFile, prefix: String = ""): List<Pair<String, Uri>> {
+        val collected = mutableListOf<Pair<String, Uri>>()
+        for (child in folder.listFiles()) {
+            val name = child.name ?: continue
+            val relative = if (prefix.isBlank()) name else "$prefix/$name"
+            if (child.isDirectory) {
+                collected.addAll(collectFolderFiles(child, relative))
+            } else if (child.isFile) {
+                collected.add(relative to child.uri)
+            }
+        }
+        return collected
+    }
+
+    private fun isLikelyImageFile(path: String, bytes: ByteArray): Boolean {
+        val ext = path.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+        if (ext in setOf("png","jpg","jpeg","gif","webp","bmp","tif","tiff","heic","heif","avif","ico")) return true
+        if (bytes.size >= 8) {
+            if (bytes.copyOfRange(0,8).contentEquals(byteArrayOf(0x89.toByte(),0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a))) return true
+            if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()) return true
+            if (String(bytes.copyOfRange(0, minOf(6, bytes.size)), Charsets.US_ASCII).startsWith("GIF8")) return true
+            if (String(bytes.copyOfRange(0, minOf(4, bytes.size)), Charsets.US_ASCII) == "RIFF" &&
+                bytes.size >= 12 && String(bytes.copyOfRange(8,12), Charsets.US_ASCII) == "WEBP") return true
+        }
+        return false
+    }
+
+    private fun isLikelyBinaryFile(path: String, bytes: ByteArray): Boolean {
+        val ext = path.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+        val binaryExtensions = setOf(
+            "zip","7z","rar","gz","gzip","bz2","xz","tar","pdf","doc","docx","xls","xlsx","ppt","pptx",
+            "apk","aab","dex","jar","class","so","dll","exe","bin","db","sqlite","sqlite3",
+            "mp3","wav","ogg","flac","aac","m4a","mp4","mkv","avi","mov","webm",
+            "ttf","otf","woff","woff2","psd","ai","eps","icns"
+        )
+        if (ext in binaryExtensions) return true
+        val sample = bytes.take(8192)
+        if (sample.any { it == 0.toByte() }) return true
+        if (sample.isEmpty()) return false
+        val controls = sample.count { b ->
+            val value = b.toInt() and 0xff
+            value < 0x09 || value in 0x0E..0x1F
+        }
+        return controls.toDouble() / sample.size.toDouble() > 0.02
+    }
+
+    private fun showImagePreview(path: String, bytes: ByteArray) {
+        val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        var sample = 1
+        while (options.outWidth / sample > 1800 || options.outHeight / sample > 1800) sample *= 2
+        val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+            android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: throw Exception("This Android version cannot preview this image format")
+        val image = ImageView(this).apply {
+            setImageBitmap(bitmap)
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(12,12,12,12)
+        }
+        val scroll = ScrollView(this).apply { addView(image) }
+        android.app.AlertDialog.Builder(this).setTitle(path).setView(scroll)
+            .setPositiveButton("Close", null).show()
+    }
+
+    private fun importProject() { replaceOnImport = false; chooseImportArchive() }
+    private fun chooseImportZip() = chooseImportArchive()
+    private fun chooseImportArchive() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                "application/zip", "application/x-tar", "application/gzip",
+                "application/x-gzip", "application/x-bzip2", "application/x-xz",
+                "application/x-7z-compressed", "application/vnd.rar", "application/x-rar-compressed",
+                "application/octet-stream"
+            ))
         }
         startActivityForResult(i, 4101)
+    }
+
+    private fun displayName(uri: Uri): String {
+        var name = "imported-file"
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) name = cursor.getString(0) ?: name
+        }
+        return name
+    }
+
+    // Imports ZIP, TAR (including compressed TAR), standalone GZIP/BZIP2/XZ,
+    // 7Z and RAR archives. Every extracted path is checked before writing.
+    private fun extractArchive(uri: Uri, tempRoot: java.io.File): MutableList<Pair<String, java.io.File>> {
+        val originalName = displayName(uri)
+        val lower = originalName.lowercase(java.util.Locale.ROOT)
+        val extracted = mutableListOf<Pair<String, java.io.File>>()
+
+        fun safeOutput(rawEntryName: String): java.io.File {
+            val normalized = rawEntryName.replace('\\', '/')
+            if (normalized.startsWith("/") || Regex("^[A-Za-z]:").containsMatchIn(normalized)) {
+                throw Exception("Unsafe absolute archive path: $rawEntryName")
+            }
+            val segments = normalized.split('/').filter { it.isNotBlank() }
+            if (segments.isEmpty() || segments.any { it == "." || it == ".." }) {
+                throw Exception("Unsafe archive entry path: $rawEntryName")
+            }
+            val output = java.io.File(tempRoot, segments.joinToString("/"))
+            val root = tempRoot.canonicalFile
+            val canonical = output.canonicalFile
+            if (!canonical.path.startsWith(root.path + java.io.File.separator)) {
+                throw Exception("Unsafe archive entry path: $rawEntryName")
+            }
+            canonical.parentFile?.mkdirs()
+            return canonical
+        }
+
+        fun copyUriToTemp(suffix: String): java.io.File {
+            val archiveFile = java.io.File.createTempFile("source-", suffix, tempRoot)
+            try {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    java.io.FileOutputStream(archiveFile).use { output -> input.copyTo(output, 64 * 1024) }
+                } ?: throw Exception("Cannot open selected archive")
+                return archiveFile
+            } catch (e: Exception) {
+                archiveFile.delete()
+                throw e
+            }
+        }
+
+        if (lower.endsWith(".zip")) {
+            contentResolver.openInputStream(uri)?.use { raw ->
+                java.util.zip.ZipInputStream(java.io.BufferedInputStream(raw)).use { zip ->
+                    var entry = zip.nextEntry
+                    while (entry != null) {
+                        val rawName = entry.name.replace('\\', '/')
+                        if (!entry.isDirectory) {
+                            val out = safeOutput(rawName)
+                            java.io.BufferedOutputStream(java.io.FileOutputStream(out)).use { output ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val count = zip.read(buffer)
+                                    if (count < 0) break
+                                    output.write(buffer, 0, count)
+                                }
+                            }
+                            extracted.add(rawName to out)
+                        }
+                        zip.closeEntry()
+                        entry = zip.nextEntry
+                    }
+                }
+            } ?: throw Exception("Cannot open selected ZIP file")
+            return extracted
+        }
+
+        if (lower.endsWith(".7z")) {
+            val archiveFile = copyUriToTemp(".7z")
+            try {
+                SevenZFile.builder().setFile(archiveFile).get().use { sevenZip ->
+                    var entry = sevenZip.nextEntry
+                    while (entry != null) {
+                        val rawName = entry.name ?: ""
+                        if (!entry.isDirectory) {
+                            val out = safeOutput(rawName)
+                            java.io.BufferedOutputStream(java.io.FileOutputStream(out)).use { output ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val count = sevenZip.read(buffer)
+                                    if (count < 0) break
+                                    output.write(buffer, 0, count)
+                                }
+                            }
+                            extracted.add(rawName to out)
+                        }
+                        entry = sevenZip.nextEntry
+                    }
+                }
+            } finally {
+                archiveFile.delete()
+            }
+            return extracted
+        }
+
+        if (lower.endsWith(".rar")) {
+            val archiveFile = copyUriToTemp(".rar")
+            try {
+                JunrarArchive(archiveFile).use { rar ->
+                    while (true) {
+                        val header = rar.nextFileHeader() ?: break
+                        val rawName = header.fileName ?: ""
+                        if (!header.isDirectory) {
+                            val out = safeOutput(rawName)
+                            java.io.BufferedOutputStream(java.io.FileOutputStream(out)).use { output ->
+                                rar.extractFile(header, output)
+                            }
+                            extracted.add(rawName to out)
+                        }
+                    }
+                }
+            } finally {
+                archiveFile.delete()
+            }
+            return extracted
+        }
+
+        val raw = contentResolver.openInputStream(uri) ?: throw Exception("Cannot open selected archive")
+        val buffered = java.io.BufferedInputStream(raw)
+        val decompressed: java.io.InputStream = try {
+            CompressorStreamFactory().createCompressorInputStream(buffered)
+        } catch (_: CompressorException) {
+            buffered
+        }
+        val archiveProbe = java.io.BufferedInputStream(decompressed)
+        try {
+            val archiveInput = try {
+                ArchiveStreamFactory().createArchiveInputStream(archiveProbe)
+            } catch (_: ArchiveException) {
+                null
+            }
+            if (archiveInput != null) {
+                archiveInput.use { archive ->
+                    while (true) {
+                        val entry = archive.nextEntry ?: break
+                        val rawName = entry.name.replace('\\', '/')
+                        if (!entry.isDirectory) {
+                            val out = safeOutput(rawName)
+                            java.io.BufferedOutputStream(java.io.FileOutputStream(out)).use { output ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val count = archive.read(buffer)
+                                    if (count < 0) break
+                                    output.write(buffer, 0, count)
+                                }
+                            }
+                            extracted.add(rawName to out)
+                        }
+                    }
+                }
+            } else {
+                var outputName = originalName
+                listOf(".gz", ".gzip", ".bz2", ".bzip2", ".xz").firstOrNull { lower.endsWith(it) }?.let {
+                    outputName = originalName.dropLast(it.length)
+                }
+                if (outputName.isBlank()) outputName = "decompressed-file"
+                val safeName = outputName.substringAfterLast('/').ifBlank { "decompressed-file" }
+                val out = safeOutput(safeName)
+                java.io.BufferedOutputStream(java.io.FileOutputStream(out)).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = archiveProbe.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                }
+                extracted.add(safeName to out)
+            }
+        } finally {
+            archiveProbe.close()
+        }
+        return extracted
     }
     private fun exportProject() {
         val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -857,9 +1567,31 @@ class MainActivity : Activity() {
             else status("All repositories TXT save cancelled")
             return
         }
-        if (resultCode != RESULT_OK || data?.data == null) return
+        if (resultCode != RESULT_OK || data == null) return
+        if (requestCode == 4103) {
+            val selected = mutableListOf<Uri>()
+            data.clipData?.let { clip ->
+                for (i in 0 until clip.itemCount) selected.add(clip.getItemAt(i).uri)
+            } ?: data.data?.let { selected.add(it) }
+            if (selected.isNotEmpty()) importSelectedFiles(selected) else status("No files were selected")
+            return
+        }
+        if (requestCode == 4104) {
+            val treeUri = data.data ?: run { status("Folder selection cancelled"); return }
+            try {
+                val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                contentResolver.takePersistableUriPermission(treeUri, flags)
+            } catch (_: Exception) { }
+            val root = DocumentFile.fromTreeUri(this, treeUri)
+                ?: run { status("Could not open the selected folder"); return }
+            val files = collectFolderFiles(root)
+            if (files.isEmpty()) status("The selected folder contains no files")
+            else importDocumentFiles(files)
+            return
+        }
+        if (data.data == null) return
         val uri = data.data!!
-        if (requestCode == 4101) runTask("Extracting ZIP and preparing one Git commit…") {
+        if (requestCode == 4101) runTask("Extracting archive and preparing one Git commit…") {
             activeToken = token.text.toString().trim()
             if (activeToken.isBlank()) throw Exception("Enter and verify a GitHub token before importing")
             requireRepositoryFields()
@@ -867,33 +1599,8 @@ class MainActivity : Activity() {
             if (!tempRoot.mkdirs()) throw Exception("Could not create temporary extraction folder")
             val extracted = mutableListOf<Pair<String, java.io.File>>()
             try {
-                contentResolver.openInputStream(uri)?.use { raw ->
-                    java.util.zip.ZipInputStream(java.io.BufferedInputStream(raw)).use { zip ->
-                        var entry = zip.nextEntry
-                        while (entry != null) {
-                            val rawName = entry.name.replace('\\', '/').trimStart('/')
-                            val safe = rawName.split('/').filter { it.isNotBlank() }
-                            if (!entry.isDirectory && safe.isNotEmpty() && safe.none { it == "." || it == ".." }) {
-                                val out = java.io.File(tempRoot, safe.joinToString("/"))
-                                val canonicalRoot = tempRoot.canonicalPath + java.io.File.separator
-                                if (!out.canonicalPath.startsWith(canonicalRoot)) throw Exception("Unsafe ZIP entry path: $rawName")
-                                out.parentFile?.mkdirs()
-                                java.io.BufferedOutputStream(java.io.FileOutputStream(out)).use { output ->
-                                    val buffer = ByteArray(64 * 1024)
-                                    while (true) {
-                                        val count = zip.read(buffer)
-                                        if (count < 0) break
-                                        output.write(buffer, 0, count)
-                                    }
-                                }
-                                extracted.add(rawName to out)
-                            }
-                            zip.closeEntry()
-                            entry = zip.nextEntry
-                        }
-                    }
-                } ?: throw Exception("Cannot open selected ZIP file")
-                if (extracted.isEmpty()) throw Exception("ZIP contains no files")
+                extracted.addAll(extractArchive(uri, tempRoot))
+                if (extracted.isEmpty()) throw Exception("Archive contains no files")
                 val firstParts = extracted.map { it.first.substringBefore('/') }.distinct()
                 val stripWrapper = firstParts.size == 1 && extracted.all { it.first.contains('/') } &&
                     extracted.any { it.first.substringAfter('/', "").substringBefore('/') in
@@ -938,16 +1645,16 @@ class MainActivity : Activity() {
                             treeItems.put(JSONObject().put("path", path).put("mode", "100644").put("type", "blob").put("sha", blobSha))
                             uploaded++
                         }
-                        status("ZIP import: uploaded $uploaded / ${projectFiles.size} files…")
+                        status("Archive import: uploaded $uploaded / ${projectFiles.size} files…")
                     }
                 } finally { blobPool.shutdownNow() }
                 val newTree = request("POST", "${baseRepo()}/git/trees", JSONObject().put("base_tree", baseTreeSha).put("tree", treeItems))
                 val commit = request("POST", "${baseRepo()}/git/commits",
-                    JSONObject().put("message", if (replaceOnImport) "Replace project from ZIP" else "Import project from ZIP")
+                    JSONObject().put("message", if (replaceOnImport) "Replace project from archive" else "Import project from archive")
                         .put("tree", newTree.getString("sha")).put("parents", JSONArray().put(parentSha)))
                 request("PATCH", "${baseRepo()}/git/refs/heads/${enc(branchName)}", JSONObject().put("sha", commit.getString("sha")).put("force", false))
                 replaceOnImport = false
-                status("ZIP import complete: $uploaded files published in one Git commit")
+                status("Archive import complete: $uploaded files published in one Git commit")
                 loadTree()
             } finally { tempRoot.deleteRecursively() }
         } else if (requestCode == 4102) runTask("Exporting repository ZIP…") {
@@ -1096,6 +1803,59 @@ class MainActivity : Activity() {
             }
         }
     }
+    private fun createRepositoryDialog() {
+        if (token.text.toString().trim().isBlank()) {
+            status("Enter and verify a GitHub token before creating a repository")
+            return
+        }
+        val name = EditText(this).apply { hint = "Repository name"; isSingleLine = true }
+        val description = EditText(this).apply { hint = "Description (optional)" }
+        val initialBranch = EditText(this).apply { hint = "Initial branch"; setText("main"); isSingleLine = true }
+        val privateRepo = CheckBox(this).apply { text = "Private repository"; isChecked = true }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(name); addView(description); addView(initialBranch); addView(privateRepo)
+        }
+        android.app.AlertDialog.Builder(this).setTitle("New GitHub Repository").setView(box)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Create") { _, _ ->
+                val repoName = name.text.toString().trim()
+                val branchName = initialBranch.text.toString().trim().ifBlank { "main" }
+                if (repoName.isBlank() || !repoName.matches(Regex("[A-Za-z0-9_.-]+"))) {
+                    status("Enter a valid repository name using letters, numbers, dot, dash, or underscore")
+                    return@setPositiveButton
+                }
+                activeToken = token.text.toString().trim()
+                runTask("Creating GitHub repository $repoName…") {
+                    val created = request("POST", "/user/repos",
+                        JSONObject().put("name", repoName)
+                            .put("description", description.text.toString().trim())
+                            .put("private", privateRepo.isChecked)
+                            .put("auto_init", true))
+                    val fullName = created.optString("full_name")
+                    val createdOwner = created.optJSONObject("owner")?.optString("login").orEmpty()
+                    val createdName = created.optString("name", repoName)
+                    var actualBranch = created.optString("default_branch").ifBlank { "main" }
+                    if (!branchName.equals(actualBranch, ignoreCase = true)) {
+                        request("POST", "/repos/${enc(createdOwner)}/${enc(createdName)}/branches/${enc(actualBranch)}/rename",
+                            JSONObject().put("new_name", branchName))
+                        actualBranch = branchName
+                    }
+                    runOnUiThread {
+                        owner.setText(createdOwner)
+                        repo.setText(createdName)
+                        branch.setText(actualBranch)
+                        currentPath = ""; currentFile = null; currentSha = null
+                        selectedPath = ""; selectedPaths.clear()
+                        pathLabel.text = "No file selected"; editor.text.clear()
+                        status("Created $fullName • opening repository manager")
+                        loadTree()
+                    }
+                }
+            }.show()
+    }
+
     private fun fetchAllRepositories(): JSONArray {
         val result = JSONArray()
         var page = 1
@@ -1141,75 +1901,154 @@ class MainActivity : Activity() {
         if (activeToken.isBlank()) { status("Enter your GitHub token and tap Connect / Verify first"); return }
         runTask("Loading all repositories…") {
             cachedRepositories = fetchAllRepositories()
-            runOnUiThread {
-                allRepositoriesList.removeAllViews()
-                selectedRepositoryNames.clear()
-                for (i in 0 until cachedRepositories.length()) {
-                    val item = cachedRepositories.getJSONObject(i)
-                    val fullName = item.optString("full_name")
-                    val language = item.optString("language").ifBlank { "General" }
-                    val privateRepo = item.optBoolean("private")
-                    val description = item.optString("description")
-                    val icon = when {
-                        language.contains("kotlin", true) || language.contains("java", true) -> "🤖"
-                        language.contains("javascript", true) || language.contains("typescript", true) || language.contains("html", true) || language.contains("css", true) -> "🌐"
-                        language.contains("python", true) || language.contains("rust", true) || language.contains("go", true) || language.contains("c++", true) -> "🛠️"
-                        language.contains("markdown", true) -> "📚"
-                        else -> "📦"
-                    }
-                    val card = LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(dp(8), dp(5), dp(8), dp(5))
-                        setBackgroundColor(if (i % 2 == 0) Color.WHITE else Color.rgb(243, 246, 250))
-                    }
-                    val titleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-                    val check = CheckBox(this).apply {
-                        minWidth = dp(52); minHeight = dp(52)
-                        buttonTintList = android.content.res.ColorStateList.valueOf(Color.rgb(35, 105, 190))
-                        setPadding(dp(5), dp(5), dp(8), dp(5))
-                        setOnCheckedChangeListener { _, checked ->
-                            if (checked) selectedRepositoryNames.add(fullName) else selectedRepositoryNames.remove(fullName)
-                        }
-                    }
-                    titleRow.addView(check)
-                    val nameView = TextView(this).apply {
-                        text = fullName; textSize = 14f; setTypeface(typeface, Typeface.BOLD)
-                        setTextColor(Color.rgb(25, 38, 82)); gravity = Gravity.CENTER_VERTICAL
-                        layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
-                        setOnClickListener { status("Hold the repository name to open it in the manager") }
-                        setOnLongClickListener {
-                            val parts = fullName.split("/", limit = 2)
-                            if (parts.size == 2) {
-                                owner.setText(parts[0]); repo.setText(parts[1])
-                                branch.setText(item.optString("default_branch").ifBlank { "main" })
-                                currentPath = ""; selectedManagerFolder = ""; currentFile = null; currentSha = null
-                                pathLabel.text = "No file selected"; editor.text.clear()
-                                allRepositoriesExpanded = false; allRepositoriesPanel.visibility = View.GONE
-                                allReposToggle.text = "ALL REPOSITORIES  ▼"
-                                mainScroll.post { mainScroll.smoothScrollTo(0, 0) }
-                                loadTree(); status("Opened $fullName in repository manager")
-                            }
-                            true
-                        }
-                    }
-                    titleRow.addView(nameView)
-                    titleRow.addView(TextView(this).apply {
-                        text = icon; textSize = 20f; gravity = Gravity.CENTER
-                        contentDescription = "Project type: $language"
-                        layoutParams = LinearLayout.LayoutParams(dp(38), dp(40))
-                    })
-                    titleRow.addView(TextView(this).apply { text = if (privateRepo) "🔒" else "🌍"; textSize = 16f })
-                    card.addView(titleRow)
-                    card.addView(TextView(this).apply {
-                        text = "$language  •  ${if (privateRepo) "Private" else "Public"}" + if (description.isBlank()) "" else "  •  $description"
-                        textSize = 11f; setTextColor(Color.DKGRAY); setPadding(dp(60), 0, 0, dp(4))
-                    })
-                    allRepositoriesList.addView(card)
-                    allRepositoriesList.addView(View(this).apply { setBackgroundColor(Color.LTGRAY); layoutParams = LinearLayout.LayoutParams(-1, dp(1)) })
+            runOnUiThread { renderAllRepositoriesPanel() }
+        }
+    }
+
+    private fun renderAllRepositoriesPanel() {
+        allRepositoriesList.removeAllViews()
+        val filtered = (0 until cachedRepositories.length()).map { cachedRepositories.getJSONObject(it) }
+            .filter { !showBookmarksOnly || bookmarkedRepositories.contains(it.optString("full_name")) }
+        val comparator = when (repositorySortKey) {
+            "Work type (topics)" -> compareBy<JSONObject> { it.optJSONArray("topics")?.let { a -> (0 until a.length()).joinToString(",") { n -> a.optString(n) } }?.lowercase().orEmpty() }
+            "Output type (language)" -> compareBy<JSONObject> { it.optString("language").lowercase() }
+            "Name" -> compareBy<JSONObject> { it.optString("full_name").lowercase() }
+            "Size" -> compareBy<JSONObject> { it.optLong("size", 0L) }
+            else -> compareBy<JSONObject> { it.optString("pushed_at") }
+        }
+        val orderedComparator = if (repositorySortDescending) comparator.reversed() else comparator
+        val repositoryItems = filtered.sortedWith(
+            compareBy<JSONObject> { if (bookmarkedRepositories.contains(it.optString("full_name"))) 0 else 1 }
+                .then(orderedComparator)
+        )
+        for ((i, item) in repositoryItems.withIndex()) {
+            val fullName = item.optString("full_name")
+            val language = item.optString("language").ifBlank { "Unspecified" }
+            val topics = item.optJSONArray("topics")?.let { a -> (0 until a.length()).joinToString(", ") { n -> a.optString(n) } }.orEmpty().ifBlank { "Unspecified" }
+            val privateRepo = item.optBoolean("private")
+            val description = item.optString("description")
+            val icon = when {
+                language.contains("kotlin", true) || language.contains("java", true) -> "🤖"
+                language.contains("javascript", true) || language.contains("typescript", true) || language.contains("html", true) || language.contains("css", true) -> "🌐"
+                language.contains("python", true) || language.contains("rust", true) || language.contains("go", true) || language.contains("c++", true) -> "🛠️"
+                language.contains("markdown", true) -> "📚"
+                else -> "📦"
+            }
+            val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(5), dp(8), dp(5)); setBackgroundColor(if (i % 2 == 0) Color.WHITE else Color.rgb(243, 246, 250)) }
+            val titleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val check = CheckBox(this).apply {
+                minWidth = dp(52); minHeight = dp(52); buttonTintList = android.content.res.ColorStateList.valueOf(Color.rgb(35, 105, 190)); setPadding(dp(5), dp(5), dp(8), dp(5))
+                setOnCheckedChangeListener { _, checked -> if (checked) selectedRepositoryNames.add(fullName) else selectedRepositoryNames.remove(fullName) }
+                isChecked = selectedRepositoryNames.contains(fullName)
+            }
+            titleRow.addView(check)
+            val bookmark = Button(this).apply {
+                text = if (bookmarkedRepositories.contains(fullName)) "★" else "☆"; textSize = 20f; minWidth = dp(42); minHeight = dp(44); setPadding(0,0,0,0)
+                setTextColor(Color.rgb(190,135,20)); setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.TRANSPARENT))
+                setOnClickListener {
+                    if (bookmarkedRepositories.contains(fullName)) { bookmarkedRepositories.remove(fullName); text = "☆"; status("Bookmark removed: $fullName") }
+                    else { bookmarkedRepositories.add(fullName); text = "★"; status("Bookmarked: $fullName") }
+                    saveBookmarks()
+                    if (showBookmarksOnly && !bookmarkedRepositories.contains(fullName)) { card.visibility = View.GONE; selectedRepositoryNames.remove(fullName) }
                 }
-                status("Loaded ${cachedRepositories.length()} repositories")
+            }
+            titleRow.addView(bookmark)
+            val nameView = TextView(this).apply {
+                text = fullName; textSize = 14f; setTypeface(typeface, Typeface.BOLD); setTextColor(Color.rgb(25,38,82)); gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+                setOnLongClickListener {
+                    val parts = fullName.split("/", limit=2)
+                    if (parts.size == 2) { owner.setText(parts[0]); repo.setText(parts[1]); branch.setText(item.optString("default_branch").ifBlank { "main" }); currentPath=""; selectedManagerFolder=""; currentFile=null; currentSha=null; pathLabel.text="No file selected"; editor.text.clear(); allRepositoriesExpanded=false; allRepositoriesPanel.visibility=View.GONE; allReposToggle.text="ALL REPOSITORIES  ▼"; mainScroll.post { mainScroll.smoothScrollTo(0,0) }; loadTree(); status("Opened $fullName in repository manager") }
+                    true
+                }
+            }
+            titleRow.addView(nameView)
+            titleRow.addView(TextView(this).apply { text=icon; textSize=20f; gravity=Gravity.CENTER; contentDescription="Project type: $language"; layoutParams=LinearLayout.LayoutParams(dp(38),dp(40)) })
+            titleRow.addView(TextView(this).apply { text=if(privateRepo) "🔒" else "🌍"; textSize=16f })
+            card.addView(titleRow)
+            card.addView(TextView(this).apply {
+                val sizeKb = item.optLong("size",0L)
+                val date = item.optString("pushed_at").ifBlank { "Unknown date" }.replace("T"," ").removeSuffix("Z")
+                text = "Work: $topics  •  Output: $language  •  Size: ${sizeKb} KB  •  Updated: $date" + if(description.isBlank()) "" else "\n$description"
+                textSize=10f; setTextColor(Color.DKGRAY); setPadding(dp(60),0,0,dp(4))
+            })
+            val manageRow = row(card)
+            manageRow.addView(button("RENAME") { renameRepositoryDialog(fullName) })
+            manageRow.addView(button("BRANCHES") { manageBranchesDialog(fullName, item.optString("default_branch").ifBlank { "main" }) })
+            allRepositoriesList.addView(card)
+            allRepositoriesList.addView(View(this).apply { setBackgroundColor(Color.LTGRAY); layoutParams=LinearLayout.LayoutParams(-1,dp(1)) })
+        }
+        val visibleCount=repositoryItems.size
+        status(if(showBookmarksOnly) "Showing $visibleCount bookmarked repositories • Sort: $repositorySortKey" else "Loaded ${cachedRepositories.length()} repositories • $visibleCount shown • Sort: $repositorySortKey")
+    }
+
+    private fun renameRepositoryDialog(fullName: String) {
+        val parts=fullName.split("/",limit=2); if(parts.size!=2) return
+        val input=EditText(this).apply { setText(parts[1]); isSingleLine=true; hint="New repository name" }
+        android.app.AlertDialog.Builder(this).setTitle("Rename $fullName").setView(input).setNegativeButton("Cancel",null)
+            .setPositiveButton("Rename") { _,_ ->
+                val newName=input.text.toString().trim()
+                if(!newName.matches(Regex("[A-Za-z0-9_.-]+"))) { status("Invalid repository name"); return@setPositiveButton }
+                runTask("Renaming repository…") {
+                    val updated=request("PATCH","/repos/${enc(parts[0])}/${enc(parts[1])}",JSONObject().put("name",newName))
+                    val newFull=updated.optString("full_name","${parts[0]}/$newName")
+                    runOnUiThread {
+                        if(bookmarkedRepositories.remove(fullName)) bookmarkedRepositories.add(newFull)
+                        saveBookmarks(); if(selectedRepositoryNames.remove(fullName)) selectedRepositoryNames.add(newFull)
+                        if(repo.text.toString().equals(parts[1],true) && owner.text.toString().equals(parts[0],true)) repo.setText(newName)
+                        status("Repository renamed to $newFull"); loadAllRepositoriesIntoPanel()
+                    }
+                }
+            }.show()
+    }
+
+    private fun manageBranchesDialog(fullName: String, defaultBranch: String) {
+        val parts=fullName.split("/",limit=2); if(parts.size!=2) return
+        runTask("Loading branches for $fullName…") {
+            val arr=requestArray("/repos/${enc(parts[0])}/${enc(parts[1])}/branches?per_page=100")
+            val names=(0 until arr.length()).map { arr.getJSONObject(it).optString("name") }.filter { it.isNotBlank() }
+            runOnUiThread {
+                val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(8),dp(16),0) }
+                val spinner=Spinner(this).apply { adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,names.ifEmpty { listOf("No branches") }) }
+                val newBranch=EditText(this).apply { hint="New branch name"; isSingleLine=true }
+                box.addView(TextView(this).apply { text="Default branch: $defaultBranch" }); box.addView(spinner); box.addView(newBranch)
+                val dialog=android.app.AlertDialog.Builder(this).setTitle("Branches • $fullName").setView(box).setNegativeButton("Close",null).create()
+                dialog.setButton(-1,"CREATE") { _,_ ->
+                    val target=newBranch.text.toString().trim()
+                    if(!target.matches(Regex("[A-Za-z0-9._/-]+"))) { status("Enter a valid branch name"); return@setButton }
+                    runTask("Creating branch $target…") {
+                        val ref=request("GET","/repos/${enc(parts[0])}/${enc(parts[1])}/git/ref/heads/${enc(defaultBranch)}")
+                        request("POST","/repos/${enc(parts[0])}/${enc(parts[1])}/git/refs",JSONObject().put("ref","refs/heads/$target").put("sha",ref.getJSONObject("object").getString("sha")))
+                        status("Created branch $target"); manageBranchesDialog(fullName,defaultBranch)
+                    }
+                }
+                dialog.setButton(-2,"RENAME") { _,_ ->
+                    val old=spinner.selectedItem?.toString().orEmpty(); val target=newBranch.text.toString().trim()
+                    if(old.isBlank() || old=="No branches" || old==defaultBranch) { status("Select a non-default branch to rename"); return@setButton }
+                    if(!target.matches(Regex("[A-Za-z0-9._/-]+"))) { status("Enter a valid new branch name"); return@setButton }
+                    runTask("Renaming branch $old…") { request("POST","/repos/${enc(parts[0])}/${enc(parts[1])}/branches/${enc(old)}/rename",JSONObject().put("new_name",target)); status("Renamed branch $old to $target"); manageBranchesDialog(fullName,defaultBranch) }
+                }
+                dialog.setButton(-3,"DELETE") { _,_ ->
+                    val selected=spinner.selectedItem?.toString().orEmpty()
+                    if(selected.isBlank() || selected=="No branches" || selected==defaultBranch) { status("The default branch cannot be deleted here"); return@setButton }
+                    android.app.AlertDialog.Builder(this).setTitle("Delete branch?").setMessage("Permanently delete branch $selected?").setNegativeButton("Cancel",null).setPositiveButton("Delete") { _,_ ->
+                        runTask("Deleting branch $selected…") { request("DELETE","/repos/${enc(parts[0])}/${enc(parts[1])}/git/refs/heads/${enc(selected)}"); status("Deleted branch $selected"); manageBranchesDialog(fullName,defaultBranch) }
+                    }.show()
+                }
+                dialog.show()
             }
         }
+    }
+
+    private fun requestArray(path: String): JSONArray {
+        val conn=(URL("https://api.github.com$path").openConnection() as HttpURLConnection)
+        try {
+            conn.requestMethod="GET"; conn.connectTimeout=20000; conn.readTimeout=30000
+            conn.setRequestProperty("Accept","application/vnd.github+json"); conn.setRequestProperty("X-GitHub-Api-Version","2022-11-28"); conn.setRequestProperty("Authorization","Bearer $activeToken"); conn.setRequestProperty("User-Agent","AndroidGitHubTransfer")
+            val code=conn.responseCode; val body=(if(code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if(code !in 200..299) throw Exception("GitHub HTTP $code: $body")
+            return JSONArray(body)
+        } finally { conn.disconnect() }
     }
 
     private fun saveAllRepositoriesAsTxt() {

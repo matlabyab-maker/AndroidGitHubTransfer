@@ -25,3 +25,14 @@ android {
         jvmTarget = '17'
     }
 }
+
+
+dependencies {
+    implementation 'androidx.core:core:1.15.0'
+    implementation 'androidx.documentfile:documentfile:1.0.1'
+    // TAR and compressed TAR support (GZIP, BZIP2, XZ).
+    implementation 'org.apache.commons:commons-compress:1.27.1'
+    implementation 'org.tukaani:xz:1.10'
+    // RAR extraction only; Junrar is not used to create RAR archives.
+    implementation 'com.github.junrar:junrar:8.1.2'
+}
