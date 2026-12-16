@@ -543,3 +543,21 @@ FILES CHANGED IN THIS FIX
 - settings.gradle — added a Maven Central mirror to dependency resolution.
 - .github/workflows/android.yml — retained setup-gradle@v4, made cache writes explicit, and added bounded retries.
 - No files or directories were deleted.
+
+
+## KOTLIN COMPILATION FIX — ArchiveInputStream API (2026-12-16)
+IMPLEMENTED IN SOURCE (GitHub Actions verification pending)
+- Replaced Kotlin synthetic property `archive.nextEntry` with the explicit Commons Compress Java API call `archive.getNextEntry()`.
+- Replaced `archive.read(buffer)` with the explicit inherited InputStream overload `archive.read(buffer, 0, buffer.size)`.
+- Added an explicit `ArchiveInputStream<*>` type at the archive-reading boundary to avoid ambiguous/incomplete Kotlin type inference.
+- Kept the archive extraction flow and supported archive libraries; no formats or dependencies were removed.
+
+NEEDS BUILD / LIVE TESTING
+- Run GitHub Actions and confirm `:app:compileDebugKotlin` passes.
+- After compilation, test extraction of ZIP, TAR, TAR.GZ, TAR.BZ2, TAR.XZ and other formats supported by the existing Commons Compress setup.
+- Confirm RAR and 7Z extraction paths still work independently.
+- This environment has not run assembleDebug; build success is not claimed.
+
+FILES CHANGED IN THIS FIX
+- app/src/MainActivity.kt — corrected Commons Compress ArchiveInputStream API calls.
+- REQUIREMENTS.txt — documented fix and remaining tests.

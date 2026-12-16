@@ -1507,17 +1507,22 @@ class MainActivity : Activity() {
                 null
             }
             if (archiveInput != null) {
-                archiveInput.use { archive ->
+                // Use the explicit Commons Compress API methods. Kotlin does not
+                // expose getNextEntry() as a synthetic nextEntry property here.
+                val archiveStream =
+                    archiveInput as org.apache.commons.compress.archivers.ArchiveInputStream<*>
+                archiveStream.use { archive ->
                     while (true) {
-                        val entry = archive.nextEntry ?: break
+                        val entry = archive.getNextEntry() ?: break
                         val rawName = entry.name.replace('\\', '/')
                         if (!entry.isDirectory) {
                             val out = safeOutput(rawName)
                             java.io.BufferedOutputStream(java.io.FileOutputStream(out)).use { output ->
                                 val buffer = ByteArray(64 * 1024)
                                 while (true) {
-                                    val count = archive.read(buffer)
+                                    val count = archive.read(buffer, 0, buffer.size)
                                     if (count < 0) break
+                                    if (count == 0) continue
                                     output.write(buffer, 0, count)
                                 }
                             }
