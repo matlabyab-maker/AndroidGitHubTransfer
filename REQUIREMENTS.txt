@@ -522,3 +522,24 @@ NEW UPDATE — REPORT RESULT INDICATOR
 - IMPLEMENTED: The indicator blinks red when an operation reports an Error.
 - IMPLEMENTED: The last result color remains visible during progress messages and changes only when a subsequent success or failure is reported.
 - PARTIAL / NEEDS TESTING: Success detection currently uses completion-message keywords; verify all operations on-device and add explicit result events where an operation's final message does not match these keywords.
+
+
+## BUILD FIX — Maven Central HTTP 429 (2026-12-16)
+IMPLEMENTED IN SOURCE (GitHub Actions verification pending)
+- Confirmed the existing workflow already used gradle/actions/setup-gradle@v4; Gradle dependency caching was therefore already enabled before this change.
+- Kept setup-gradle@v4 and explicitly set cache-read-only: false so successful dependency downloads can be saved.
+- Added Google's Maven Central mirror before the canonical mavenCentral() repository for dependency resolution.
+- Added up to three build attempts with 30-second and 60-second waits between attempts to handle temporary repository/network failures such as HTTP 429.
+- Kept google() and mavenCentral(); no archive dependencies or archive formats were removed.
+- Did not change dependency versions, Kotlin source, package name, application ID, SDK levels, or project structure.
+
+NEEDS BUILD / LIVE TESTING
+- Run GitHub Actions and confirm whether the Google-hosted Maven Central mirror resolves commons-compress 1.27.1, xz 1.10, junrar 8.1.2, and their transitive dependencies.
+- If a dependency is not present on the mirror, Gradle can continue to mavenCentral().
+- Confirm the build succeeds and the APK artifact is uploaded. A retry does not guarantee recovery if the repository continues returning 429 or the dependency is unavailable.
+- This environment has not executed assembleDebug; no successful build is claimed.
+
+FILES CHANGED IN THIS FIX
+- settings.gradle — added a Maven Central mirror to dependency resolution.
+- .github/workflows/android.yml — retained setup-gradle@v4, made cache writes explicit, and added bounded retries.
+- No files or directories were deleted.
