@@ -572,3 +572,11 @@ UI CHANGE — VERSION 1.5
 UI CHANGE — VERSION 1.6
 - "DELETE SELECTED" is now positioned immediately after the green "COMMIT" button in the main action strip.
 - The button has been removed from the All Repositories panel action row; repository checkboxes and the existing delete confirmation/implementation are preserved.
+
+
+UI/BUILD CORRECTION — VERSION 1.7
+- Keep the red "DELETE SELECTED" button immediately after the green "COMMIT" button.
+- Do not show "DELETE REPOSITORIES (BULK)" in the main toolbar.
+- Keep "DELETE SELECTED" out of the All Repositories panel action row.
+- Preserve the separate single-repository "Delete Repository" action.
+- Android versionCode/versionName: 8 / 1.7. GitHub Actions artifact name includes v1.7 and the run number.

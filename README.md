@@ -162,3 +162,13 @@ The current GitHub API upload path is protected by a 15 MB per-file limit to red
 - The action still uses the existing selected-repository set and existing permanent-deletion confirmation flow; repository selection remains in the All Repositories list.
 - No other action buttons or deletion logic were changed.
 - Android versionCode/versionName advanced to 7 / 1.6; CI build identity records app_version=1.6.
+
+
+## UI correction and build identity — version 1.7
+- Re-confirmed the latest agreed toolbar: the red **DELETE SELECTED** button appears immediately after the green **COMMIT** button.
+- The obsolete **DELETE REPOSITORIES (BULK)** button is absent from the main toolbar and must not be restored.
+- **DELETE SELECTED** is not shown in the All Repositories panel action row; repository selection remains there.
+- The separate **Delete Repository** single-repository action remains unchanged.
+- Advanced Android versionCode/versionName to 8 / 1.7.
+- GitHub Actions build identity and artifact name now explicitly include v1.7 and the workflow run number to distinguish a fresh build from an older cached/downloaded artifact.
+- Source/ZIP checks passed; an actual GitHub Actions build and device installation still need to be run to verify the APK.

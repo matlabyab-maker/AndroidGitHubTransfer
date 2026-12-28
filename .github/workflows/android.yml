@@ -51,11 +51,11 @@ jobs:
         shell: bash
         run: |
           mkdir -p build-info
-          printf 'app_version=1.6\nrun_number=%s\ncommit=%s\nbranch=%s\n' "${GITHUB_RUN_NUMBER}" "${GITHUB_SHA}" "${GITHUB_REF_NAME}" > build-info/build-info.txt
+          printf 'app_version=1.7\nrun_number=%s\ncommit=%s\nbranch=%s\n' "${GITHUB_RUN_NUMBER}" "${GITHUB_SHA}" "${GITHUB_REF_NAME}" > build-info/build-info.txt
           cp app/build/outputs/apk/debug/app-debug.apk build-info/
 
       - name: Upload APK and build identity
         uses: actions/upload-artifact@v4
         with:
-          name: AndroidGitHubTransfer-debug-apk-${{ github.run_number }}
+          name: AndroidGitHubTransfer-v1.7-run-${{ github.run_number }}
           path: build-info/*
