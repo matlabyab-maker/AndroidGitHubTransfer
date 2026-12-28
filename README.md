@@ -173,3 +173,8 @@ The current GitHub API upload path is protected by a 15 MB per-file limit to red
 - The selected branch remains stored in the existing internal branch field, so existing GitHub operations, session persistence, imports, commits, and exports continue using it.
 - If a selected repository has a different default branch, neither checkbox is selected until the user chooses main or master.
 - Android versionCode/versionName advanced to 8 / 1.7.
+
+## CI workflow correction — version 1.8
+- Fixed the malformed `printf` command in the GitHub Actions **Write build identity** step.
+- The command now writes app_version, run_number, commit SHA, and branch as four separate lines, with all shell quotes correctly closed.
+- Android versionCode/versionName advanced to 9 / 1.8.
