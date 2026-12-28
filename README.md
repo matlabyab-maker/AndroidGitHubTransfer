@@ -142,3 +142,8 @@ The current GitHub API upload path is protected by a 15 MB per-file limit to red
 - Its green background and white text are retained.
 - The label is uppercase **COMMIT** to make the action easy to identify.
 - Android versionCode/versionName advanced to 4 / 1.3. CI build identity now records app_version=1.3.
+
+## UI order update — version 1.4
+- Moved **DELETE REPOSITORIES (BULK)** to the first/leftmost position in the repository action strip.
+- Kept its red background and yellow text so the destructive action remains visually distinct.
+- Android versionCode/versionName advanced to 5 / 1.4; CI build identity records app_version=1.4.

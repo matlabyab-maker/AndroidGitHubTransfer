@@ -390,6 +390,10 @@ class MainActivity : Activity() {
         content.addView(allRepositoriesPanel)
         // Fixed leading action order: replace, successful-build export, current-project download.
         val actions = horizontalButtonStrip(content)
+        actions.addView(button("DELETE REPOSITORIES (BULK)") { showAllRepositories() }.apply {
+            setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.RED))
+            setTextColor(Color.YELLOW)
+        })
         actions.addView(button("REPLACE THIS PROJECT") { replaceProject() }.apply {
             setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(255, 244, 190)))
             setTextColor(Color.rgb(55, 48, 25))
@@ -410,7 +414,6 @@ class MainActivity : Activity() {
         actions.addView(button("Import Folder") { chooseImportFolder() })
         actions.addView(button("Share") { shareRepositoryContent() })
         actions.addView(button("Delete Repository") { deleteProject() })
-        actions.addView(button("Delete Repositories (Bulk)") { showAllRepositories() })
         actions.addView(button("Copy") { stageTransfer(false) })
         actions.addView(button("Move") { stageTransfer(true) })
         actions.addView(button("Paste") { pasteItem() })
