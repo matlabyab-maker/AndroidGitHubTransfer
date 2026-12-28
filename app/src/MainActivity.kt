@@ -44,9 +44,6 @@ class MainActivity : Activity() {
     private lateinit var owner: EditText
     private lateinit var repo: EditText
     private lateinit var branch: EditText
-    private lateinit var mainBranchCheck: CheckBox
-    private lateinit var masterBranchCheck: CheckBox
-    private var updatingBranchChecks = false
     private lateinit var tree: LinearLayout
     private lateinit var editor: EditText
     private lateinit var status: TextView
@@ -315,69 +312,8 @@ class MainActivity : Activity() {
         authRow.addView(button("Clear Token") { token.text.clear(); activeToken = ""; status("Token cleared from the app session") })
 
         val repoRow = row(content)
-        owner = field("Owner (optional for sign-in)", 1f)
-        repo = field("Repository (optional for sign-in)", 1f)
-        branch = field("Selected branch", 1f).apply {
-            setText("main")
-            visibility = View.GONE
-        }
-        repoRow.addView(owner); repoRow.addView(repo)
-
-        val branchChoiceRow = row(content).apply {
-            setPadding(dp(5), dp(1), dp(5), dp(1))
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(Color.rgb(247, 249, 252))
-                setStroke(dp(1), Color.rgb(145, 158, 178))
-                cornerRadius = dp(5).toFloat()
-            }
-        }
-        branchChoiceRow.addView(TextView(this).apply {
-            text = "Branch:"
-            textSize = 14f
-            setTextColor(Color.DKGRAY)
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
-        })
-        mainBranchCheck = CheckBox(this).apply {
-            text = "main"
-            isChecked = true
-            setOnClickListener {
-                if (isChecked) {
-                    updatingBranchChecks = true
-                    masterBranchCheck.isChecked = false
-                    branch.setText("main")
-                    updatingBranchChecks = false
-                } else if (!masterBranchCheck.isChecked) isChecked = true
-            }
-        }
-        masterBranchCheck = CheckBox(this).apply {
-            text = "master"
-            isChecked = false
-            setOnClickListener {
-                if (isChecked) {
-                    updatingBranchChecks = true
-                    mainBranchCheck.isChecked = false
-                    branch.setText("master")
-                    updatingBranchChecks = false
-                } else if (!mainBranchCheck.isChecked) isChecked = true
-            }
-        }
-        branchChoiceRow.addView(mainBranchCheck)
-        branchChoiceRow.addView(masterBranchCheck)
-        branch.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                if (!updatingBranchChecks && ::mainBranchCheck.isInitialized && ::masterBranchCheck.isInitialized) {
-                    val value = s?.toString()?.trim().orEmpty()
-                    updatingBranchChecks = true
-                    mainBranchCheck.isChecked = value.equals("main", true)
-                    masterBranchCheck.isChecked = value.equals("master", true)
-                    updatingBranchChecks = false
-                }
-            }
-            override fun afterTextChanged(s: Editable?) {}
-        })
-        content.addView(branchChoiceRow)
+        owner = field("Owner (optional for sign-in)", 1f); repo = field("Repository (optional for sign-in)", 1f); branch = field("Branch (default: main)", 1f).apply { setText("main") }
+        repoRow.addView(owner); repoRow.addView(repo); repoRow.addView(branch)
         // Keep the account-wide repository list directly visible, separate from the
         // horizontally scrolling project-action strip.
         val allReposRow = row(content)
@@ -454,6 +390,10 @@ class MainActivity : Activity() {
         content.addView(allRepositoriesPanel)
         // Fixed leading action order: replace, successful-build export, current-project download.
         val actions = horizontalButtonStrip(content)
+        actions.addView(button("DELETE REPOSITORIES (BULK)") { showAllRepositories() }.apply {
+            setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.RED))
+            setTextColor(Color.YELLOW)
+        })
         actions.addView(button("REPLACE THIS PROJECT") { replaceProject() }.apply {
             setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(255, 244, 190)))
             setTextColor(Color.rgb(55, 48, 25))
@@ -527,10 +467,6 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, dp(57), 1f)
         }
         val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tools.addView(button("DELETE SELECTED") { deleteGeneralSelection() }.apply {
-            setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.RED))
-            setTextColor(Color.YELLOW)
-        })
         toolsScroll.addView(tools)
         editorTools.addView(toolsScroll)
         tools.addView(button("Find") { findText() })
@@ -546,6 +482,7 @@ class MainActivity : Activity() {
                 status("Selected all $length characters in the editor")
             }
         })
+        tools.addView(button("Delete Selected") { deleteGeneralSelection() })
         tools.addView(button("Full Screen") { toggleFullscreen(content) })
         val arrows = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1082,7 +1019,7 @@ class MainActivity : Activity() {
             return
         }
         val expected = "$ownerName/$repoName"
-        val input = EditText(this).apply { hint = "Type DELETE to confirm"; isSingleLine = true }
+        val input = EditText(this).apply { hint = "Type $repoName to confirm"; isSingleLine = true }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
@@ -1091,7 +1028,7 @@ class MainActivity : Activity() {
                 textSize = 14f
             })
             addView(TextView(this@MainActivity).apply {
-                text = "Type DELETE exactly to confirm deletion:"
+                text = "Type the repository name exactly:"
                 textSize = 12f
                 setPadding(0, dp(10), 0, 0)
             })
@@ -1102,8 +1039,8 @@ class MainActivity : Activity() {
             .setView(box)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Permanently Delete") { _, _ ->
-                if (input.text.toString().trim() != "DELETE") {
-                    status("Deletion cancelled: confirmation text must be DELETE")
+                if (input.text.toString().trim() != repoName) {
+                    status("Deletion cancelled: repository name did not match")
                     return@setPositiveButton
                 }
                 runTask("Checking permission and deleting $expected…") {
@@ -2397,11 +2334,6 @@ class MainActivity : Activity() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0)
             addView(TextView(this@MainActivity).apply { text = "Permanently delete ${chosen.size} repositories? This cannot be undone."; textSize = 14f })
-            addView(TextView(this@MainActivity).apply {
-                text = "Type DELETE exactly to confirm:"
-                textSize = 12f
-                setPadding(0, dp(10), 0, dp(4))
-            })
             addView(input)
         }
         android.app.AlertDialog.Builder(this).setTitle("Confirm bulk deletion").setView(box)
