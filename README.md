@@ -147,3 +147,29 @@ The current GitHub API upload path is protected by a 15 MB per-file limit to red
 - Moved **DELETE REPOSITORIES (BULK)** to the first/leftmost position in the repository action strip.
 - Kept its red background and yellow text so the destructive action remains visually distinct.
 - Android versionCode/versionName advanced to 5 / 1.4; CI build identity records app_version=1.4.
+
+## UI update — version 1.5
+- Removed the non-working **DELETE REPOSITORIES (BULK)** button from the main repository action strip.
+- Moved the editor toolbar's **DELETE SELECTED** action to the first/leftmost position. It retains a red background and yellow text.
+- The separate **DELETE SELECTED** control inside the All Repositories panel is unchanged.
+- Android versionCode/versionName advanced to 6 / 1.5.
+
+## Deletion confirmation update — version 1.6
+- Single-repository deletion now requires the exact confirmation word **DELETE** (instead of the repository name).
+- Multi-repository deletion also explicitly prompts for **DELETE** and retains its exact-word validation.
+- Both deletion paths cancel without deleting anything if the entered confirmation word does not match.
+- Android versionCode/versionName advanced to 7 / 1.6.
+
+## Branch selector — version 1.7
+- Replaced the visible free-text branch field on the main screen with two mutually exclusive checkbox choices: **main** and **master**.
+- Exactly one of the two choices stays selected. Selecting one clears the other.
+- The selected branch is stored in the existing internal branch field so existing GitHub operations, session persistence, imports, commits, and exports continue using the selected branch.
+- When a repository load/programmatic action sets a different default branch, neither main nor master is checked; selecting main or master explicitly switches the active branch.
+- Android versionCode/versionName advanced to 8 / 1.7.
+
+## Branch selector — version 1.7
+- Replaced the visible free-text branch field on the main screen with two mutually exclusive checkbox choices: **main** and **master**.
+- Exactly one of the two choices stays selected. Selecting one clears the other.
+- The selected branch remains stored in the existing internal branch field, so existing GitHub operations, session persistence, imports, commits, and exports continue using it.
+- If a selected repository has a different default branch, neither checkbox is selected until the user chooses main or master.
+- Android versionCode/versionName advanced to 8 / 1.7.
