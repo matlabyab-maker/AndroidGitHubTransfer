@@ -2054,18 +2054,37 @@ class MainActivity : Activity() {
         }
         val name = EditText(this).apply { hint = "Repository name"; isSingleLine = true }
         val description = EditText(this).apply { hint = "Description (optional)" }
-        val initialBranch = EditText(this).apply { hint = "Initial branch"; setText("main"); isSingleLine = true }
+        val mainBranch = CheckBox(this).apply { text = "main"; isChecked = true }
+        val masterBranch = CheckBox(this).apply { text = "master" }
+        // Two checkbox-style choices with radio-button behavior: exactly one branch is selected.
+        mainBranch.setOnCheckedChangeListener { _, checked ->
+            if (checked) masterBranch.isChecked = false
+            else if (!masterBranch.isChecked) mainBranch.isChecked = true
+        }
+        masterBranch.setOnCheckedChangeListener { _, checked ->
+            if (checked) mainBranch.isChecked = false
+            else if (!mainBranch.isChecked) masterBranch.isChecked = true
+        }
+        val branchChoices = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            addView(mainBranch)
+            addView(masterBranch)
+        }
         val privateRepo = CheckBox(this).apply { text = "Private repository"; isChecked = true }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
-            addView(name); addView(description); addView(initialBranch); addView(privateRepo)
+            addView(name); addView(description)
+            addView(TextView(this@MainActivity).apply { text = "Initial branch"; textSize = 14f })
+            addView(branchChoices)
+            addView(privateRepo)
         }
         android.app.AlertDialog.Builder(this).setTitle("New GitHub Repository").setView(box)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Create") { _, _ ->
                 val repoName = name.text.toString().trim()
-                val branchName = initialBranch.text.toString().trim().ifBlank { "main" }
+                val branchName = if (masterBranch.isChecked) "master" else "main"
                 if (repoName.isBlank() || !repoName.matches(Regex("[A-Za-z0-9_.-]+"))) {
                     status("Enter a valid repository name using letters, numbers, dot, dash, or underscore")
                     return@setPositiveButton
@@ -2332,9 +2351,10 @@ class MainActivity : Activity() {
             addView(TextView(this@MainActivity).apply { text = "Permanently delete ${chosen.size} repositories? This cannot be undone."; textSize = 14f })
             addView(input)
         }
-        android.app.AlertDialog.Builder(this).setTitle("Confirm bulk deletion").setView(box)
+        val dialog = android.app.AlertDialog.Builder(this).setTitle("Confirm bulk deletion").setView(box)
             .setNegativeButton("Cancel", null).setPositiveButton("Permanently Delete") { _, _ ->
-                if (input.text.toString().trim() != "DELETE") { status("Deletion cancelled: confirmation text did not match"); return@setPositiveButton }
+                // The action is enabled only after the exact confirmation word has been entered.
+                if (input.text.toString() != "DELETE") { status("Deletion cancelled: type DELETE exactly to confirm"); return@setPositiveButton }
                 runTask("Deleting ${chosen.size} repositories…") {
                     activeToken = token.text.toString().trim()
                     var deleted = 0
@@ -2355,7 +2375,19 @@ class MainActivity : Activity() {
                         loadAllRepositoriesIntoPanel()
                     }
                 }
-            }.show()
+            }.create()
+        dialog.setOnShowListener {
+            val deleteButton = dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+            deleteButton.isEnabled = input.text.toString() == "DELETE"
+            input.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    deleteButton.isEnabled = s?.toString() == "DELETE"
+                }
+                override fun afterTextChanged(s: android.text.Editable?) {}
+            })
+        }
+        dialog.show()
     }
 
     private fun moveCursor(lines: Int, cols: Int) {
