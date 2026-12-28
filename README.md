@@ -147,3 +147,10 @@ The current GitHub API upload path is protected by a 15 MB per-file limit to red
 - Moved **DELETE REPOSITORIES (BULK)** to the first/leftmost position in the repository action strip.
 - Kept its red background and yellow text so the destructive action remains visually distinct.
 - Android versionCode/versionName advanced to 5 / 1.4; CI build identity records app_version=1.4.
+
+
+## UI update — version 1.5
+- Removed the red **DELETE REPOSITORIES (BULK)** button from the main repository action strip, as requested.
+- Kept the **ALL REPOSITORIES** panel and its **DELETE SELECTED** action unchanged.
+- Kept the existing repository-deletion implementation in the source; no deletion behavior or other toolbar actions were changed.
+- Android versionCode/versionName set to 6 / 1.5; CI build identity records app_version=1.5.

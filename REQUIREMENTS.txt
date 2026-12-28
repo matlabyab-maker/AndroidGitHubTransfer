@@ -561,3 +561,9 @@ NEEDS BUILD / LIVE TESTING
 FILES CHANGED IN THIS FIX
 - app/src/MainActivity.kt — corrected Commons Compress ArchiveInputStream API calls.
 - REQUIREMENTS.txt — documented fix and remaining tests.
+
+
+UI CHANGE — VERSION 1.5
+- The red "DELETE REPOSITORIES (BULK)" main-toolbar button has been removed.
+- The "DELETE SELECTED" action inside the existing All Repositories panel remains available and unchanged.
+- The existing deletion implementation is retained; no other repository actions were removed.
