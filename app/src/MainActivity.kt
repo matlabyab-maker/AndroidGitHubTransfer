@@ -48,6 +48,8 @@ class MainActivity : Activity() {
     private lateinit var editor: EditText
     private lateinit var status: TextView
     private lateinit var reportIndicator: TextView
+    private var greenBuildExportState: String = "neutral"
+    private lateinit var greenBuildButton: Button
     private var reportResultState: String = "neutral"
     private lateinit var pathLabel: TextView
     private var currentPath = ""
@@ -315,17 +317,19 @@ class MainActivity : Activity() {
         // Keep the account-wide repository list directly visible, separate from the
         // horizontally scrolling project-action strip.
         val allReposRow = row(content)
+        fun repositoryActionParams() = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+            setMargins(dp(2), dp(3), dp(2), dp(5))
+        }
         allReposRow.addView(button("NEW REPOSITORY") { createRepositoryDialog() }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
-                setMargins(dp(2), dp(3), dp(2), dp(5))
-            }
+            layoutParams = repositoryActionParams()
         })
         allReposToggle = button("ALL REPOSITORIES  ▼") { toggleAllRepositories() }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
-                setMargins(dp(2), dp(3), dp(2), dp(5))
-            }
+            layoutParams = repositoryActionParams()
         }
         allReposRow.addView(allReposToggle)
+        allReposRow.addView(button("SEARCH REPOSITORIES") { showRepositorySearchDialog() }.apply {
+            layoutParams = repositoryActionParams()
+        })
         allRepositoriesPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -384,19 +388,25 @@ class MainActivity : Activity() {
         allRepositoriesList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         allRepositoriesPanel.addView(allRepositoriesList)
         content.addView(allRepositoriesPanel)
-        // One horizontally scrollable toolbar keeps project actions aligned in one row.
+        // Fixed leading action order: replace, successful-build export, current-project download.
         val actions = horizontalButtonStrip(content)
-        actions.addView(button("Import Project") { importProject() })
-        actions.addView(button("Import Files") { chooseImportFiles() })
-        actions.addView(button("Import Folder") { chooseImportFolder() })
-        actions.addView(button("Export Project") { exportProject() })
-        actions.addView(button("Share") { shareRepositoryContent() })
-        actions.addView(button("Delete Repository") { deleteProject() })
-        actions.addView(button("Delete Repositories (Bulk)") { showAllRepositories() })
-        actions.addView(button("Replace This Project") { replaceProject() }.apply {
+        actions.addView(button("REPLACE THIS PROJECT") { replaceProject() }.apply {
             setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(255, 244, 190)))
             setTextColor(Color.rgb(55, 48, 25))
         })
+        greenBuildButton = button("EXPORT GREEN BUILDS ●") { exportGreenBuildProjects() }.apply {
+            setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(225, 225, 225)))
+            setTextColor(Color.DKGRAY)
+            contentDescription = "Export repositories whose latest GitHub Actions build succeeded"
+        }
+        actions.addView(greenBuildButton)
+        actions.addView(button("DOWNLOAD THIS PROJECT") { exportProject() })
+        actions.addView(button("Import Project") { importProject() })
+        actions.addView(button("Import Files") { chooseImportFiles() })
+        actions.addView(button("Import Folder") { chooseImportFolder() })
+        actions.addView(button("Share") { shareRepositoryContent() })
+        actions.addView(button("Delete Repository") { deleteProject() })
+        actions.addView(button("Delete Repositories (Bulk)") { showAllRepositories() })
         actions.addView(button("Commit") { commitChanges() }.apply {
             setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(76, 175, 80)))
             setTextColor(Color.WHITE)
@@ -567,6 +577,29 @@ class MainActivity : Activity() {
     }
     // 404 is accepted only for the specific lookup where a missing file is expected.
     // All other HTTP failures, including missing repositories/branches, are surfaced.
+    private fun requestArray(method: String, path: String): JSONArray {
+        val conn = (URL("https://api.github.com$path").openConnection() as HttpURLConnection)
+        try {
+            conn.requestMethod = method
+            conn.connectTimeout = 20000
+            conn.readTimeout = 30000
+            conn.setRequestProperty("Accept", "application/vnd.github+json")
+            conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            conn.setRequestProperty("Authorization", "Bearer $activeToken")
+            conn.setRequestProperty("User-Agent", "AndroidGitHubTransfer")
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val detail = try { JSONObject(response).optString("message", response) } catch (_: Exception) { response }
+                throw Exception("GitHub API error ($code): $detail")
+            }
+            return JSONArray(response)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun request(method: String, path: String, body: JSONObject? = null, allowNotFound: Boolean = false): JSONObject {
         val conn = (URL("https://api.github.com$path").openConnection() as HttpURLConnection)
         try {
@@ -1553,6 +1586,83 @@ class MainActivity : Activity() {
         }
         return extracted
     }
+
+    private fun exportGreenBuildProjects() {
+        activeToken = token.text.toString().trim()
+        if (activeToken.isBlank()) {
+            status("Enter a GitHub token with repository read access first")
+            return
+        }
+        val picker = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(Intent.EXTRA_TITLE, "AndroidGitHubTransfer_Green_Build_Projects.zip")
+        }
+        pendingGreenBuildExport = true
+        startActivityForResult(picker, 4105)
+    }
+
+    private var pendingGreenBuildExport = false
+
+    private fun exportRepositoriesWithGreenBuild(destination: Uri) = runTask("Checking GitHub Actions and exporting successful projects…") {
+        activeToken = token.text.toString().trim()
+        if (activeToken.isBlank()) throw Exception("Enter a GitHub token with repository read access")
+        val repos = requestArray("GET", "/user/repos?per_page=100&sort=updated")
+        var exported = 0
+        var checked = 0
+        contentResolver.openOutputStream(destination, "w")?.use { raw ->
+            java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(raw)).use { zip ->
+                for (i in 0 until repos.length()) {
+                    val r = repos.optJSONObject(i) ?: continue
+                    val fullName = r.optString("full_name")
+                    val defaultBranch = r.optString("default_branch").ifBlank { "main" }
+                    if (fullName.isBlank()) continue
+                    checked++
+                    status("Checking build: $checked / ${repos.length()} • $fullName")
+                    val runs = try {
+                        request("GET", "/repos/$fullName/actions/runs?per_page=1&branch=${enc(defaultBranch)}")
+                            .optJSONArray("workflow_runs")
+                    } catch (_: Exception) { null }
+                    val latest = runs?.optJSONObject(0) ?: continue
+                    if (latest.optString("status") != "completed" || latest.optString("conclusion") != "success") continue
+                    val sha = latest.optString("head_sha")
+                    if (sha.isBlank()) continue
+                    val commitInfo = request("GET", "/repos/$fullName/commits/$sha")
+                    val treeSha = commitInfo.optJSONObject("commit")?.optJSONObject("tree")?.optString("sha").orEmpty()
+                    if (treeSha.isBlank()) continue
+                    val tree = request("GET", "/repos/$fullName/git/trees/$treeSha?recursive=1").optJSONArray("tree") ?: continue
+                    var filesAdded = 0
+                    for (j in 0 until tree.length()) {
+                        val item = tree.optJSONObject(j) ?: continue
+                        if (item.optString("type") != "blob") continue
+                        val filePath = item.optString("path")
+                        val blobSha = item.optString("sha")
+                        if (filePath.isBlank() || blobSha.isBlank()) continue
+                        val blob = request("GET", "/repos/$fullName/git/blobs/$blobSha")
+                        val encoded = blob.optString("content").replace("\n", "")
+                        if (encoded.isBlank()) continue
+                        val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                        zip.putNextEntry(java.util.zip.ZipEntry("${fullName.substringAfter('/')}/$filePath"))
+                        zip.write(bytes)
+                        zip.closeEntry()
+                        filesAdded++
+                    }
+                    if (filesAdded > 0) exported++
+                }
+            }
+        } ?: throw Exception("Could not open the selected ZIP destination")
+        greenBuildExportState = if (exported > 0) "success" else "failure"
+        runOnUiThread {
+            if (::greenBuildButton.isInitialized) {
+                greenBuildButton.text = if (exported > 0) "EXPORT GREEN BUILDS ●" else "EXPORT GREEN BUILDS ●"
+                greenBuildButton.setTextColor(if (exported > 0) Color.rgb(20, 125, 45) else Color.RED)
+                greenBuildButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(if (exported > 0) Color.rgb(198, 239, 206) else Color.rgb(255, 220, 220)))
+            }
+            Toast.makeText(this, if (exported > 0) "Exported $exported project(s) with successful latest builds" else "No project with a successful latest build was exported", Toast.LENGTH_LONG).show()
+        }
+        status("Green-build export finished: $exported project(s) exported")
+    }
+
     private fun exportProject() {
         val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE); type = "application/zip"
@@ -1560,6 +1670,40 @@ class MainActivity : Activity() {
         }
         startActivityForResult(i, 4102)
     }
+
+    private fun exportCurrentRepository(destination: Uri) = runTask("Downloading current project ZIP…") {
+        activeToken = token.text.toString().trim()
+        if (activeToken.isBlank()) throw Exception("Enter a GitHub token first")
+        requireRepositoryFields()
+        val ref = branch.text.toString().trim().ifBlank { "main" }
+        val commit = request("GET", "${baseRepo()}/commits/${enc(ref)}")
+        val treeSha = commit.getJSONObject("commit").getJSONObject("tree").getString("sha")
+        val tree = request("GET", "${baseRepo()}/git/trees/$treeSha?recursive=1").optJSONArray("tree")
+            ?: throw Exception("Could not read repository files")
+        var count = 0
+        contentResolver.openOutputStream(destination, "w")?.use { raw ->
+            java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(raw)).use { zip ->
+                for (i in 0 until tree.length()) {
+                    val item = tree.optJSONObject(i) ?: continue
+                    if (item.optString("type") != "blob") continue
+                    val filePath = item.optString("path")
+                    val sha = item.optString("sha")
+                    if (filePath.isBlank() || sha.isBlank()) continue
+                    val blob = request("GET", "${baseRepo()}/git/blobs/$sha")
+                    val encoded = blob.optString("content").replace("\n", "")
+                    if (encoded.isBlank()) continue
+                    val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                    zip.putNextEntry(java.util.zip.ZipEntry(filePath))
+                    zip.write(bytes)
+                    zip.closeEntry()
+                    count++
+                    status("Downloading project: $count files…")
+                }
+            }
+        } ?: throw Exception("Could not open the ZIP destination")
+        status("Project download complete: $count files")
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == CREATE_REPOSITORY_LIST_TXT) {
@@ -1572,7 +1716,20 @@ class MainActivity : Activity() {
             else status("All repositories TXT save cancelled")
             return
         }
+        if (requestCode == 4105) {
+            pendingGreenBuildExport = false
+            if (resultCode == RESULT_OK && data?.data != null) exportRepositoriesWithGreenBuild(data.data!!)
+            else {
+                greenBuildExportState = "failure"
+                status("Green-build export cancelled")
+            }
+            return
+        }
         if (resultCode != RESULT_OK || data == null) return
+        if (requestCode == 4102) {
+            data.data?.let { exportCurrentRepository(it) }
+            return
+        }
         if (requestCode == 4103) {
             val selected = mutableListOf<Uri>()
             data.clipData?.let { clip ->
@@ -1808,6 +1965,89 @@ class MainActivity : Activity() {
             }
         }
     }
+
+    private fun showRepositorySearchDialog() {
+        val queryField = EditText(this).apply {
+            hint = "Repository name, owner, language or description"
+            isSingleLine = true
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        val resultsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val resultsScroll = ScrollView(this).apply {
+            addView(resultsBox)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(300))
+        }
+        val dialogContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            addView(queryField)
+            addView(resultsScroll)
+        }
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle("Search repositories")
+            .setView(dialogContent)
+            .setNegativeButton("Close", null)
+            .create()
+
+        fun renderMatches() {
+            resultsBox.removeAllViews()
+            val query = queryField.text.toString().trim().lowercase()
+            val matches = (0 until cachedRepositories.length()).mapNotNull { cachedRepositories.optJSONObject(it) }
+                .filter { item ->
+                    query.isBlank() ||
+                    item.optString("full_name").lowercase().contains(query) ||
+                    item.optString("name").lowercase().contains(query) ||
+                    item.optString("description").lowercase().contains(query) ||
+                    item.optString("language").lowercase().contains(query) ||
+                    item.optJSONArray("topics")?.let { topics ->
+                        (0 until topics.length()).any { topics.optString(it).lowercase().contains(query) }
+                    } == true
+                }
+                .take(100)
+            if (matches.isEmpty()) {
+                resultsBox.addView(TextView(this).apply {
+                    text = if (cachedRepositories.length() == 0) "No repository list loaded. Connect to GitHub first." else "No matching repositories."
+                    setPadding(dp(8), dp(12), dp(8), dp(12))
+                })
+            }
+            matches.forEach { item ->
+                val fullName = item.optString("full_name")
+                resultsBox.addView(button(fullName) {
+                    owner.setText(item.optString("owner").let { item.optJSONObject("owner")?.optString("login").orEmpty() })
+                    repo.setText(item.optString("name"))
+                    branch.setText(item.optString("default_branch").ifBlank { "main" })
+                    currentPath = ""
+                    dialog.dismiss()
+                    loadTree()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(-1, dp(48)).apply {
+                        setMargins(dp(2), dp(2), dp(2), dp(2))
+                    }
+                    gravity = Gravity.CENTER_VERTICAL
+                })
+            }
+        }
+
+        queryField.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { renderMatches() }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        dialog.setOnShowListener { renderMatches() }
+        dialog.show()
+        if (cachedRepositories.length() == 0) {
+            activeToken = token.text.toString().trim()
+            if (activeToken.isBlank()) {
+                status("Enter your GitHub token and tap Connect / Verify first")
+            } else {
+                runTask("Loading repositories for search…") {
+                    cachedRepositories = fetchAllRepositories()
+                    runOnUiThread { if (dialog.isShowing) renderMatches() }
+                }
+            }
+        }
+    }
+
     private fun createRepositoryDialog() {
         if (token.text.toString().trim().isBlank()) {
             status("Enter and verify a GitHub token before creating a repository")
@@ -2173,7 +2413,20 @@ class MainActivity : Activity() {
     }
     private fun runTask(label: String, task: () -> Unit) {
         status(label)
-        worker.execute { try { task() } catch(e:Exception) { status("Error: ${e.message ?: "unknown error"}") } }
+        worker.execute {
+            try { task() } catch(e:Exception) {
+                if (label.startsWith("Checking GitHub Actions")) {
+                    greenBuildExportState = "failure"
+                    runOnUiThread {
+                        if (::greenBuildButton.isInitialized) {
+                            greenBuildButton.setTextColor(Color.RED)
+                            greenBuildButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(255, 220, 220)))
+                        }
+                    }
+                }
+                status("Error: ${e.message ?: "unknown error"}")
+            }
+        }
     }
     override fun onDestroy() { worker.shutdown(); super.onDestroy() }
 }

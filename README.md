@@ -118,3 +118,17 @@ The current GitHub API upload path is protected by a 15 MB per-file limit to red
 - It blinks green after a recognized successful operation and red after an operation error.
 - The last result remains displayed during intermediate progress updates until the next reported result.
 - Device testing is still required to verify every operation's completion message.
+
+## Project export actions (updated)
+- The repository action strip begins with **Replace This Project**, followed by **EXPORT GREEN BUILDS**, then **DOWNLOAD THIS PROJECT**.
+- **DOWNLOAD THIS PROJECT** saves the selected repository branch as a ZIP through Android's document picker.
+- **EXPORT GREEN BUILDS** checks the authenticated account's repositories and looks at the latest GitHub Actions run on each repository's default branch. It exports source files for repositories whose latest run is completed with `success` into one ZIP, with a separate top-level folder for each repository.
+- The green/red indicator reflects whether matching successful-build projects were exported or the export operation failed. No successful project found is shown as red.
+- The token must have repository read access and Actions read access (for private repositories). The GitHub API and ZIP size/rate limits apply; this version checks up to the first 100 repositories returned by GitHub.
+
+## UI correction — version 1.1
+- The first three controls in the project-action strip are now created in their required order: **REPLACE THIS PROJECT**, **EXPORT GREEN BUILDS**, **DOWNLOAD THIS PROJECT**. They are inserted directly in order rather than repositioned after other controls.
+- The repository control row now has three equal-width actions: **NEW REPOSITORY**, **ALL REPOSITORIES**, and **SEARCH REPOSITORIES**.
+- Repository search filters the account's loaded repository list by repository full name/name, owner, description, language, and topics. Selecting a result loads its owner, repository, and default branch into the manager.
+- Android versionCode/versionName advanced to 2 / 1.1.
+- CI artifact name includes the GitHub Actions run number and contains build-info.txt with run number, commit SHA, and branch to help distinguish a fresh build from an older artifact.
