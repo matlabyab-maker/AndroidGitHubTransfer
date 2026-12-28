@@ -154,3 +154,11 @@ The current GitHub API upload path is protected by a 15 MB per-file limit to red
 - Kept the **ALL REPOSITORIES** panel and its **DELETE SELECTED** action unchanged.
 - Kept the existing repository-deletion implementation in the source; no deletion behavior or other toolbar actions were changed.
 - Android versionCode/versionName set to 6 / 1.5; CI build identity records app_version=1.5.
+
+
+## UI update — version 1.6
+- Moved the red **DELETE SELECTED** action out of the All Repositories panel action row.
+- Placed **DELETE SELECTED** immediately after the green **COMMIT** button in the main horizontal project-action strip.
+- The action still uses the existing selected-repository set and existing permanent-deletion confirmation flow; repository selection remains in the All Repositories list.
+- No other action buttons or deletion logic were changed.
+- Android versionCode/versionName advanced to 7 / 1.6; CI build identity records app_version=1.6.

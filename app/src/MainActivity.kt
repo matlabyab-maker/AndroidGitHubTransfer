@@ -381,10 +381,6 @@ class MainActivity : Activity() {
                 (0 until title.childCount).mapNotNull { title.getChildAt(it) as? CheckBox }.firstOrNull()?.isChecked = false
             }
         })
-        allRepoActions.addView(button("DELETE SELECTED") { deleteSelectedRepositoriesFromPanel() }.apply {
-            setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.RED))
-            setTextColor(Color.YELLOW)
-        })
         allRepositoriesList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         allRepositoriesPanel.addView(allRepositoriesList)
         content.addView(allRepositoriesPanel)
@@ -404,6 +400,10 @@ class MainActivity : Activity() {
         actions.addView(button("COMMIT") { commitChanges() }.apply {
             setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(76, 175, 80)))
             setTextColor(Color.WHITE)
+        })
+        actions.addView(button("DELETE SELECTED") { deleteSelectedRepositoriesFromPanel() }.apply {
+            setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.RED))
+            setTextColor(Color.YELLOW)
         })
         actions.addView(button("Import Project") { importProject() })
         actions.addView(button("Import Files") { chooseImportFiles() })
