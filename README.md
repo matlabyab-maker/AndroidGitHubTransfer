@@ -132,3 +132,13 @@ The current GitHub API upload path is protected by a 15 MB per-file limit to red
 - Repository search filters the account's loaded repository list by repository full name/name, owner, description, language, and topics. Selecting a result loads its owner, repository, and default branch into the manager.
 - Android versionCode/versionName advanced to 2 / 1.1.
 - CI artifact name includes the GitHub Actions run number and contains build-info.txt with run number, commit SHA, and branch to help distinguish a fresh build from an older artifact.
+
+## UI order update — version 1.2
+- The **Commit** action is now the fourth button from the left in the project action strip, immediately after **REPLACE THIS PROJECT**, **EXPORT GREEN BUILDS**, and **DOWNLOAD THIS PROJECT**.
+- Android versionCode/versionName advanced to 3 / 1.2.
+
+## UI correction — version 1.3
+- The green **COMMIT** button is explicitly placed as the fourth control in the project action strip, directly after Replace This Project, Export Green Builds, and Download This Project.
+- Its green background and white text are retained.
+- The label is uppercase **COMMIT** to make the action easy to identify.
+- Android versionCode/versionName advanced to 4 / 1.3. CI build identity now records app_version=1.3.

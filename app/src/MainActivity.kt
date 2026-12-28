@@ -401,16 +401,16 @@ class MainActivity : Activity() {
         }
         actions.addView(greenBuildButton)
         actions.addView(button("DOWNLOAD THIS PROJECT") { exportProject() })
+        actions.addView(button("COMMIT") { commitChanges() }.apply {
+            setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(76, 175, 80)))
+            setTextColor(Color.WHITE)
+        })
         actions.addView(button("Import Project") { importProject() })
         actions.addView(button("Import Files") { chooseImportFiles() })
         actions.addView(button("Import Folder") { chooseImportFolder() })
         actions.addView(button("Share") { shareRepositoryContent() })
         actions.addView(button("Delete Repository") { deleteProject() })
         actions.addView(button("Delete Repositories (Bulk)") { showAllRepositories() })
-        actions.addView(button("Commit") { commitChanges() }.apply {
-            setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(76, 175, 80)))
-            setTextColor(Color.WHITE)
-        })
         actions.addView(button("Copy") { stageTransfer(false) })
         actions.addView(button("Move") { stageTransfer(true) })
         actions.addView(button("Paste") { pasteItem() })
