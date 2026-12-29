@@ -172,3 +172,16 @@ The current GitHub API upload path is protected by a 15 MB per-file limit to red
 - Advanced Android versionCode/versionName to 8 / 1.7.
 - GitHub Actions build identity and artifact name now explicitly include v1.7 and the workflow run number to distinguish a fresh build from an older cached/downloaded artifact.
 - Source/ZIP checks passed; an actual GitHub Actions build and device installation still need to be run to verify the APK.
+
+
+## Commit History and selective exports (2026-12-29)
+- Added a **COMMIT HISTORY** action for the currently selected owner/repository and branch.
+- Loads up to the latest 100 commits from GitHub and displays each commit's short SHA, author, date, and first-line message.
+- Supports multi-selection, Select All, and Clear.
+- **SAVE HISTORY** stores the fetched commit list locally in app-private preferences for offline viewing; **LOAD SAVED** displays that saved copy without a network request. Use Refresh to retrieve current GitHub history.
+- **Download ZIP** exports a complete repository snapshot for each selected commit. Each snapshot is placed under a folder named with that commit's short SHA in one ZIP.
+- **Changed Files** exports the changed file contents for each selected commit, preserving repository paths under the short-SHA folder. Deleted files are omitted.
+- **PATCH / DIFF** saves the patch text returned by GitHub for the selected commits. GitHub may omit patch text for binary files or very large changes; those files are clearly noted.
+- Each export uses Android's system Create Document picker so the user chooses the destination.
+- Requires GitHub read access to repository contents and commit history. Large repositories/large selections can take time and are subject to GitHub API limits. Full snapshot export stops with a clear message if GitHub marks the recursive tree as truncated.
+- Source changes require GitHub Actions / Android build and device verification; this package does not claim a successful build for version 1.8.

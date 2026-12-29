@@ -67,6 +67,9 @@ class MainActivity : Activity() {
     private var transferClipboardMove = false
     private var transferClipboardRepository = ""
     private var transferClipboardBranch = ""
+    private var commitHistoryCache = JSONArray()
+    private var pendingCommitExportMode = ""
+    private var pendingCommitSelections = emptyList<JSONObject>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -397,6 +400,7 @@ class MainActivity : Activity() {
         }
         actions.addView(greenBuildButton)
         actions.addView(button("DOWNLOAD THIS PROJECT") { exportProject() })
+        actions.addView(button("COMMIT HISTORY") { showCommitHistory() })
         actions.addView(button("COMMIT") { commitChanges() }.apply {
             setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(76, 175, 80)))
             setTextColor(Color.WHITE)
@@ -1662,6 +1666,210 @@ class MainActivity : Activity() {
         status("Green-build export finished: $exported project(s) exported")
     }
 
+
+    private fun showCommitHistory() {
+        activeToken = token.text.toString().trim()
+        if (activeToken.isBlank()) { status("Enter and verify a GitHub token first"); return }
+        try { requireRepositoryFields() } catch (e: Exception) { status("Error: ${e.message}"); return }
+        val saved = getSharedPreferences("commit_history", MODE_PRIVATE)
+            .getString("${owner.text.toString().trim()}/${repo.text.toString().trim()}", null)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        val info = TextView(this).apply {
+            text = "Choose one or more commits. Select ZIP for complete project snapshots or Changed Files for only files modified by each commit."
+            textSize = 12f
+            setPadding(dp(4), dp(4), dp(4), dp(8))
+        }
+        box.addView(info)
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val actionsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = true
+            addView(actions)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(57))
+        }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply { addView(list); layoutParams = LinearLayout.LayoutParams(-1, dp(330)) }
+        box.addView(actionsScroll)
+        box.addView(scroll)
+        val checks = mutableListOf<Pair<JSONObject, CheckBox>>()
+        fun render(items: JSONArray) {
+            list.removeAllViews(); checks.clear()
+            for (i in 0 until items.length()) {
+                val c = items.optJSONObject(i) ?: continue
+                val commit = c.optJSONObject("commit") ?: JSONObject()
+                val author = commit.optJSONObject("author") ?: JSONObject()
+                val sha = c.optString("sha")
+                val message = commit.optString("message").substringBefore('\n')
+                val cb = CheckBox(this).apply {
+                    text = "${sha.take(10)}  •  ${author.optString("name", "Unknown")}\n${author.optString("date")}\n$message"
+                    textSize = 11f
+                    setPadding(dp(3), dp(3), dp(3), dp(3))
+                }
+                list.addView(cb)
+                checks.add(c to cb)
+            }
+        }
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle("Commit History • ${owner.text}/${repo.text}")
+            .setView(box)
+            .setNegativeButton("Close", null)
+            .setPositiveButton("Download ZIP", null)
+            .setNeutralButton("Changed Files", null)
+            .create()
+        actions.addView(button("REFRESH") {
+            runTask("Loading GitHub commit history…") {
+                val path = "${baseRepo()}/commits?sha=${enc(branch.text.toString().trim().ifBlank { "main" })}&per_page=100"
+                val arr = requestArray("GET", path)
+                commitHistoryCache = arr
+                runOnUiThread { render(arr); info.text = "Loaded ${arr.length()} commits. Select the commits to export." }
+                status("Loaded ${arr.length()} commits")
+            }
+        })
+        actions.addView(button("SELECT ALL") { checks.forEach { it.second.isChecked = true } })
+        actions.addView(button("CLEAR") { checks.forEach { it.second.isChecked = false } })
+        actions.addView(button("SAVE HISTORY") {
+            if (commitHistoryCache.length() == 0) { status("Refresh history first"); return@button }
+            getSharedPreferences("commit_history", MODE_PRIVATE).edit()
+                .putString("${owner.text.toString().trim()}/${repo.text.toString().trim()}", commitHistoryCache.toString()).apply()
+            status("Saved ${commitHistoryCache.length()} commits for offline viewing")
+        })
+        actions.addView(button("PATCH / DIFF") {
+            val chosen = checks.filter { it.second.isChecked }.map { it.first }
+            if (chosen.isEmpty()) { status("Select at least one commit"); return@button }
+            pendingCommitSelections = chosen
+            pendingCommitExportMode = "patch"
+            createCommitExportDocument("text/plain", "${repo.text}-commit-patches.txt", 4112)
+            dialog.dismiss()
+        })
+        actions.addView(button("LOAD SAVED") {
+            val latestSaved = getSharedPreferences("commit_history", MODE_PRIVATE)
+                .getString("${owner.text.toString().trim()}/${repo.text.toString().trim()}", null)
+            if (latestSaved.isNullOrBlank()) { status("No saved history for this repository"); return@button }
+            try {
+                val arr = JSONArray(latestSaved); commitHistoryCache = arr; render(arr)
+                info.text = "Showing ${arr.length()} saved commits (offline copy). Refresh to get current history."
+            } catch (e: Exception) { status("Error: Saved history is invalid") }
+        })
+        dialog.setOnShowListener {
+            dialog.getButton(-1).setOnClickListener {
+                val chosen = checks.filter { it.second.isChecked }.map { it.first }
+                if (chosen.isEmpty()) { status("Select at least one commit"); return@setOnClickListener }
+                pendingCommitSelections = chosen
+                pendingCommitExportMode = "full"
+                createCommitExportDocument("application/zip", "${repo.text}-commit-snapshots.zip", 4110)
+                dialog.dismiss()
+            }
+            dialog.getButton(-3).setOnClickListener {
+                val chosen = checks.filter { it.second.isChecked }.map { it.first }
+                if (chosen.isEmpty()) { status("Select at least one commit"); return@setOnClickListener }
+                pendingCommitSelections = chosen
+                pendingCommitExportMode = "changed"
+                createCommitExportDocument("application/zip", "${repo.text}-changed-files.zip", 4111)
+                dialog.dismiss()
+            }
+        }
+        render(commitHistoryCache)
+        if (commitHistoryCache.length() == 0 && !saved.isNullOrBlank()) {
+            try { commitHistoryCache = JSONArray(saved); render(commitHistoryCache); info.text = "Showing saved history. Tap REFRESH for current history." } catch (_: Exception) {}
+        }
+        dialog.show()
+    }
+
+    private fun createCommitExportDocument(mime: String, filename: String, requestCode: Int) {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = mime
+            putExtra(Intent.EXTRA_TITLE, filename)
+        }
+        startActivityForResult(intent, requestCode)
+    }
+
+    private fun exportSelectedCommitArchives(destination: Uri, changedOnly: Boolean) = runTask(
+        if (changedOnly) "Downloading changed files from selected commits…" else "Downloading complete selected commit snapshots…"
+    ) {
+        activeToken = token.text.toString().trim()
+        if (activeToken.isBlank()) throw Exception("Enter a GitHub token first")
+        requireRepositoryFields()
+        var count = 0
+        contentResolver.openOutputStream(destination, "w")?.use { raw ->
+            java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(raw)).use { zip ->
+                for (commitItem in pendingCommitSelections) {
+                    val sha = commitItem.optString("sha")
+                    if (sha.isBlank()) continue
+                    val prefix = sha.take(10)
+                    if (changedOnly) {
+                        val details = request("GET", "${baseRepo()}/commits/${enc(sha)}")
+                        val files = details.optJSONArray("files") ?: JSONArray()
+                        for (i in 0 until files.length()) {
+                            val file = files.optJSONObject(i) ?: continue
+                            val path = file.optString("filename")
+                            val state = file.optString("status")
+                            if (path.isBlank() || state == "removed") continue
+                            val blobSha = file.optString("sha")
+                            if (blobSha.isBlank()) continue
+                            val blob = request("GET", "${baseRepo()}/git/blobs/$blobSha")
+                            val encoded = blob.optString("content").replace("\n", "")
+                            if (encoded.isBlank()) continue
+                            val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                            zip.putNextEntry(java.util.zip.ZipEntry("$prefix/$path"))
+                            zip.write(bytes); zip.closeEntry(); count++
+                        }
+                    } else {
+                        val details = request("GET", "${baseRepo()}/commits/${enc(sha)}")
+                        val treeSha = details.getJSONObject("commit").getJSONObject("tree").getString("sha")
+                        val treeResponse = request("GET", "${baseRepo()}/git/trees/$treeSha?recursive=1")
+                        if (treeResponse.optBoolean("truncated")) {
+                            throw Exception("GitHub truncated the file tree for commit $prefix. Export this large repository in smaller parts.")
+                        }
+                        val treeItems = treeResponse.optJSONArray("tree") ?: JSONArray()
+                        for (i in 0 until treeItems.length()) {
+                            val item = treeItems.optJSONObject(i) ?: continue
+                            if (item.optString("type") != "blob") continue
+                            val path = item.optString("path")
+                            val blobSha = item.optString("sha")
+                            if (path.isBlank() || blobSha.isBlank()) continue
+                            val blob = request("GET", "${baseRepo()}/git/blobs/$blobSha")
+                            val encoded = blob.optString("content").replace("\n", "")
+                            if (encoded.isBlank()) continue
+                            val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                            zip.putNextEntry(java.util.zip.ZipEntry("$prefix/$path"))
+                            zip.write(bytes); zip.closeEntry(); count++
+                            status("Commit ${prefix}: downloaded $count files…")
+                        }
+                    }
+                }
+            }
+        } ?: throw Exception("Could not open the selected ZIP destination")
+        status("Commit export complete: $count files saved")
+    }
+
+    private fun exportSelectedCommitPatches(destination: Uri) = runTask("Downloading selected Commit patches…") {
+        activeToken = token.text.toString().trim()
+        if (activeToken.isBlank()) throw Exception("Enter a GitHub token first")
+        requireRepositoryFields()
+        val text = buildString {
+            appendLine("Commit patches • ${owner.text}/${repo.text}")
+            for (item in pendingCommitSelections) {
+                val sha = item.optString("sha")
+                val details = request("GET", "${baseRepo()}/commits/${enc(sha)}")
+                appendLine("\n${"=".repeat(72)}")
+                appendLine("Commit: $sha")
+                appendLine(details.optJSONObject("commit")?.optString("message").orEmpty())
+                val files = details.optJSONArray("files") ?: JSONArray()
+                for (i in 0 until files.length()) {
+                    val f = files.optJSONObject(i) ?: continue
+                    appendLine("\n--- ${f.optString("filename")} (${f.optString("status")})")
+                    appendLine(f.optString("patch", "[Patch not supplied by GitHub for this file]"))
+                }
+            }
+        }
+        contentResolver.openOutputStream(destination, "wt")?.bufferedWriter(Charsets.UTF_8)?.use { it.write(text) }
+            ?: throw Exception("Could not open the patch TXT destination")
+        status("Saved patches for ${pendingCommitSelections.size} commits")
+    }
+
     private fun exportProject() {
         val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE); type = "application/zip"
@@ -1722,6 +1930,14 @@ class MainActivity : Activity() {
                 greenBuildExportState = "failure"
                 status("Green-build export cancelled")
             }
+            return
+        }
+        if (requestCode == 4110 || requestCode == 4111 || requestCode == 4112) {
+            if (resultCode == RESULT_OK && data?.data != null) {
+                val uri = data.data!!
+                if (requestCode == 4112) exportSelectedCommitPatches(uri)
+                else exportSelectedCommitArchives(uri, requestCode == 4111)
+            } else status("Commit export cancelled")
             return
         }
         if (resultCode != RESULT_OK || data == null) return
