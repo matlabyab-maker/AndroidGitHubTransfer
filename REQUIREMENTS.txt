@@ -582,14 +582,10 @@ UI/BUILD CORRECTION — VERSION 1.7
 - Android versionCode/versionName: 8 / 1.7. GitHub Actions artifact name includes v1.7 and the run number.
 
 
-NEW UPDATE — COMMIT HISTORY AND SELECTIVE DOWNLOADS (2026-12-29)
-IMPLEMENTED IN SOURCE — BUILD / DEVICE TEST REQUIRED
-- COMMIT HISTORY action loads up to 100 commits for the selected repository branch.
-- Commit rows show short SHA, author, date and commit message; multi-select, Select All and Clear are available.
-- SAVE HISTORY / LOAD SAVED store and display a local offline copy of the fetched history.
-- Download ZIP exports the complete project snapshot for every selected commit into a separate SHA-named folder inside one ZIP.
-- Changed Files exports files changed by selected commits, preserving paths under SHA-named folders; deleted files are skipped.
-- PATCH / DIFF exports GitHub-provided patch text to a TXT file. GitHub may not return patch text for binary or very large files.
-- Exports use Android's Create Document picker.
-- Permissions: repository Contents read access is required; API limits apply. Full snapshot export detects GitHub recursive-tree truncation and stops rather than silently producing an incomplete snapshot.
-- This feature has not yet been confirmed by a successful Gradle/CI build or physical-device test.
+NEW UPDATE — COMMIT HISTORY FULL-PROJECT DOWNLOAD ONLY (2026-12-29)
+- COMMIT HISTORY loads up to 100 commits for the selected repository branch.
+- Commit rows show short SHA, author, date and first-line message; multi-select, SELECT ALL and CLEAR are available.
+- SAVE HISTORY and LOAD SAVED support offline viewing of the locally stored history.
+- Download ZIP exports the complete repository snapshot for every selected commit. Each snapshot is placed in its own SHA-named folder inside one ZIP archive.
+- Removed Changed Files and PATCH / DIFF download options. No partial-file export mode remains.
+- Full snapshot export uses each commit's Git tree and blob objects. GitHub API limits and truncated recursive trees can prevent export of very large repositories.

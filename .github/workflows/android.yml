@@ -57,5 +57,5 @@ jobs:
       - name: Upload APK and build identity
         uses: actions/upload-artifact@v4
         with:
-          name: AndroidGitHubTransfer-v1.7-run-${{ github.run_number }}
+          name: AndroidGitHubTransfer-v1.8-run-${{ github.run_number }}
           path: build-info/*
